@@ -1,8 +1,10 @@
 //! A window with text, a button, a picture, a moving shape, a field to type in, and a page to scroll.
 //!
-//! `breengel-example --measure` opens no window: it says how long a frame takes at 2560 by 1600.
+//! Two ways to start it open no window: `--measure` says how long a frame takes at 2560 by 1600, and
+//! `--picture FILE` writes the window's first frame.
 
 mod measure;
+mod picture;
 mod words;
 
 use breengel::app::{self, App, Ui, UiEvent};
@@ -15,6 +17,8 @@ use libbui::{Key, WidgetEvent};
 use libgfx::blit::{self, Texture};
 
 const PICTURE: &[u8] = include_bytes!("../picture.png");
+/// The window's size at first, in logical units.
+const SIZE: (i32, i32) = (900, 620);
 const MARGIN: i32 = 20;
 const PICTURE_SIZE: (i32, i32) = (240, 160);
 const COLUMN: i32 = PICTURE_SIZE.0;
@@ -261,8 +265,10 @@ impl App for Example {
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    if std::env::args().any(|argument| argument == "--measure") {
-        return measure::run();
+    let arguments: Vec<String> = std::env::args().skip(1).collect();
+    match &arguments.iter().map(String::as_str).collect::<Vec<_>>()[..] {
+        ["--measure"] => measure::run(),
+        ["--picture", file] => picture::run(file),
+        _ => Ok(app::run("BreenGL", SIZE, &mut Example::new())?),
     }
-    Ok(app::run("BreenGL", (900, 620), &mut Example::new())?)
 }

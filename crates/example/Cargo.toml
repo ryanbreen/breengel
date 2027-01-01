@@ -11,3 +11,4 @@ breengel = { path = "../breengel" }
 libbui = { path = "../libbui" }
 libgfx = { path = "../libgfx" }
 libimg = { path = "../libimg" }
+libimg-encode = { path = "../libimg-encode" }

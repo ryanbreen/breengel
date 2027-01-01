@@ -1,3 +1,4 @@
 /target
 .DS_Store
 /breenix/system/Cargo.lock
+/crates/*/Cargo.lock
