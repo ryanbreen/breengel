@@ -567,12 +567,13 @@ mod tests {
             fn buffer_size(&self, _: u64) -> Option<u64> { None }
             fn buffer_rect(&self, _: u64, _: u64) -> [i32; 4] { unreachable!() }
         }
+        // Two of these shapes fit a stream with what its commands and its target count, and three do not.
         let mut params = [0; 16];
-        params[1] = 128;
+        params[1] = 127;
         params[2] = 0xffffffff;
-        let mut shape = alloc::vec![8, 6, 0, 0, 256, 128];
+        let mut shape = alloc::vec![8, 6, 0, 0, 256, 127];
         abi::draw::encode(&mut shape, pipeline::GRADIENT_V, 0xff000000, 0, 0, 0,
-            &[Instance { rect: [0, 0, 256, 128], params }]);
+            &[Instance { rect: [0, 0, 256, 127], params }]);
         let segments = alloc::vec![shape.clone(), shape.clone(), shape];
         let mut accepted = 0;
         let mut refused = 0;

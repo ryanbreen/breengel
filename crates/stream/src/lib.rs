@@ -91,12 +91,25 @@ pub mod kind {
 }
 
 /// What one submission may ask, so that no stream holds the device for long.
+///
+/// Work is counted in steps: a pixel's by its pipeline (`draw::steps`), and on top of it the prices here,
+/// which are for what a stream costs beside its pixels. `crates/system/tests/costs.rs` measures them.
 pub mod limits {
     pub const DRAWS: u64 = 65_536;
     pub const INSTANCES: u64 = 1_048_576;
     pub const BUFFER_BYTES: u64 = 64 << 20;
-    /// Steps of work, over the pixels drawn (`draw::steps`).
+    /// The buffers that one stream may name.
+    pub const BUFFERS: usize = 64;
+    /// Steps of work in a stream, all together.
     pub const WORK: u64 = 1 << 31;
+    /// Steps of work in one pixel of one instance. A device gives up on a pixel that takes it too long.
+    pub const PIXEL: u64 = 1 << 29;
+    /// Steps for each command, and for each of its instances, also one that draws nothing.
+    pub const COMMAND: u64 = 1 << 12;
+    pub const INSTANCE: u64 = 1 << 8;
+    /// Steps for each time that the device begins on a target: for a `CLEAR` of all of it, for a `COPY`, and
+    /// for the first draw after either, or after a `BEGIN` of another target.
+    pub const PASS: u64 = 1 << 19;
     /// What a second blended draw into a target is charged for the pixels between the draws' boxes,
     /// and all of them together.
     pub const COPY_BETWEEN: u64 = 1 << 16;

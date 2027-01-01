@@ -53,9 +53,12 @@ const INSTANCE: usize = size_of::<Instance>();
 /// Instances in one piece of shared memory.
 const CHUNK: usize = 16 * 1024;
 /// A command buffer is sent when it has this many rectangles, or this much work (`limits::WORK` counts
-/// it), so that the device begins while the program still draws.
+/// it), so that the device begins while the program still draws, and none holds it for long. It is also
+/// sent when it keeps this much memory that nothing else does: what was uploaded, and what the program
+/// has let go of.
 const SEND_INSTANCES: usize = 16 * 1024;
 const SEND_WORK: u64 = 1 << 29;
+const SEND_BYTES: u64 = 64 << 20;
 /// The command buffers that may be under way before a program waits for the first of them.
 const FLYING: usize = 3;
 const SPARE_CHUNKS: usize = 8;
@@ -109,6 +112,11 @@ enum Op {
     Draw(Run),
     Copy { source: u64, destination: u64, rect: [u32; 6], staged: bool },
 }
+/// What to encode, and the work that it was counted with.
+struct Step {
+    op: Op,
+    work: u64,
+}
 
 struct Encoder {
     encoder: Own,
@@ -125,10 +133,12 @@ struct Batch {
     commands: Own,
     encoder: Option<Encoder>,
     chunks: Vec<Chunk>,
-    /// Instances in the last chunk, and in all.
+    /// Instances in the last chunk.
     filled: usize,
+    /// What it was given so far: instances, work, and bytes of memory that it alone keeps.
     instances: usize,
     work: u64,
+    bytes: u64,
 }
 
 struct Flying {
@@ -194,7 +204,7 @@ struct Gpu {
     handles: u64,
     fences: u64,
     done: u64,
-    ops: Vec<Op>,
+    steps: Vec<Step>,
     work: Counters,
 }
 
@@ -218,7 +228,7 @@ pub struct Counters {
 pub fn counters() -> Counters {
     let gpu = gpu();
     let resource_bytes = gpu.resources.values().map(|resource| match resource {
-        Resource::Image(image) => u64::from(image.width) * u64::from(image.height) * u64::from(format::bytes(image.format)),
+        Resource::Image(image) => image_bytes(image),
         Resource::Buffer(buffer) => buffer.size,
     });
     Counters { resources: gpu.resources.len() as u64, resource_bytes: resource_bytes.sum(), ..gpu.work }
@@ -248,7 +258,7 @@ fn gpu() -> Lock {
         handles: 0,
         fences: 0,
         done: 0,
-        ops: Vec::new(),
+        steps: Vec::new(),
         work: Counters::default(),
     });
     Lock(held)
@@ -328,7 +338,7 @@ impl Metal {
     fn batch(&mut self) -> Result<&mut Batch, i64> {
         if self.batch.is_none() {
             let commands = Own::share(msg![self.queue.id(), "commandBuffer"; Id]).ok_or(-ENOMEM)?;
-            self.batch = Some(Batch { commands, encoder: None, chunks: Vec::new(), filled: CHUNK, instances: 0, work: 0 });
+            self.batch = Some(Batch { commands, encoder: None, chunks: Vec::new(), filled: CHUNK, instances: 0, work: 0, bytes: 0 });
         }
         Ok(self.batch.as_mut().expect("made above"))
     }
@@ -381,6 +391,31 @@ impl Metal {
         if let Some(batch) = self.batch.take() {
             msg![batch.commands.id(), "commit"];
             self.flying.push_back(Flying { commands: batch.commands, fence, chunks: batch.chunks });
+        }
+    }
+
+    /// Hand over what is encoded of a stream whose instances are all written. They stay with the command
+    /// buffer that comes next, because what is still to be encoded reads them too.
+    fn send_part(&mut self, fence: u64) -> Result<(), i64> {
+        let (chunks, filled) = match &mut self.batch {
+            Some(batch) => (core::mem::take(&mut batch.chunks), batch.filled),
+            None => return Ok(()),
+        };
+        self.send(fence);
+        let batch = self.batch()?;
+        (batch.chunks, batch.filled) = (chunks, filled);
+        Ok(())
+    }
+
+    /// Whether the open command buffer has enough for the device to begin with.
+    fn enough(&self) -> bool {
+        self.batch.as_ref().is_some_and(|b| b.instances >= SEND_INSTANCES || b.work >= SEND_WORK || b.bytes >= SEND_BYTES)
+    }
+
+    /// Count memory that the open command buffer alone keeps.
+    fn holds(&mut self, bytes: u64) {
+        if let Some(batch) = &mut self.batch {
+            batch.bytes += bytes;
         }
     }
 }
@@ -556,15 +591,15 @@ impl Gpu {
         let none = Refusal { index: 0, error: 0 };
         let failed = |e: i64| (e, none);
         self.metal(context).map_err(failed)?;
-        let mut ops = core::mem::take(&mut self.ops);
-        ops.clear();
+        let mut steps = core::mem::take(&mut self.steps);
+        steps.clear();
         let metal = self.metal.as_mut().expect("seen above");
         metal.batch().map_err(failed)?;
-        let mut writer = Writer { metal, ops: &mut ops, failed: false };
+        let mut writer = Writer { metal, steps: &mut steps, work: 0, failed: false };
         let before = writer.mark();
         let walked = abi::stream::walk(words, &Names(&self.resources), Blending::InOrder, &mut writer);
         let out_of_memory = writer.failed;
-        let estimate = match walked {
+        match walked {
             Ok(plan) if !out_of_memory => {
                 let work = &mut self.work;
                 work.submissions += 1;
@@ -572,11 +607,10 @@ impl Gpu {
                 work.instances += plan.instances;
                 work.fragment_area += plan.area;
                 work.work_estimate += plan.estimate;
-                plan.estimate
             }
             walked => {
                 writer.rewind(before);
-                self.ops = ops;
+                self.steps = steps;
                 let refusal = walked.err().unwrap_or(none);
                 let error = match refusal.error {
                     _ if out_of_memory => -ENOMEM,
@@ -586,11 +620,16 @@ impl Gpu {
                 };
                 return Err((error, refusal));
             }
-        };
+        }
         self.fences += 1;
         let mut target = 0;
         let mut result = Ok(());
-        for op in ops.drain(..) {
+        for Step { op, work } in steps.drain(..) {
+            // A long stream goes to the device in parts. Its own fence is the last part's.
+            result = self.part(work, if let Op::Draw(run) = &op { run.count } else { 0 });
+            if result.is_err() {
+                break;
+            }
             result = match op {
                 Op::Target(handle) => {
                     target = handle;
@@ -604,27 +643,50 @@ impl Gpu {
                 break;
             }
         }
-        self.ops = ops;
+        self.steps = steps;
         if let Err(error) = result {
             // A part of it may be encoded, so that no target is as the program believes.
             self.lose();
             return Err((if error == -ENOMEM { error } else { -ESTALE }, none));
         }
         let fence = self.fences;
-        let metal = self.metal.as_mut().expect("it encoded");
-        let batch = metal.batch().map_err(failed)?;
-        batch.work += estimate;
-        if batch.instances >= SEND_INSTANCES || batch.work >= SEND_WORK {
-            self.send(fence);
-        }
+        self.send_enough(fence);
         Ok(fence)
     }
 
-    /// Send what is open, and wait where too much is under way.
+    /// Count a step of a stream before it is encoded, and send what came before it where that is enough.
+    fn part(&mut self, work: u64, instances: usize) -> Result<(), i64> {
+        let before = self.fences - 1;
+        let metal = self.metal.as_mut().ok_or(-ESTALE)?;
+        if metal.enough() {
+            metal.send_part(before)?;
+            self.land();
+        }
+        let batch = self.metal.as_mut().ok_or(-ESTALE)?.batch()?;
+        batch.work += work;
+        batch.instances += instances;
+        Ok(())
+    }
+
+    /// Send what is open.
     fn send(&mut self, fence: u64) {
-        let Some(metal) = &mut self.metal else { return };
-        metal.send(fence);
-        if metal.flying.len() > FLYING {
+        if let Some(metal) = &mut self.metal {
+            metal.send(fence);
+            self.land();
+        }
+    }
+
+    /// Send what is open, where it is enough.
+    fn send_enough(&mut self, fence: u64) {
+        if let Some(metal) = self.metal.as_mut().filter(|metal| metal.enough()) {
+            metal.send(fence);
+            self.land();
+        }
+    }
+
+    /// Wait where too much is under way, and see what is done.
+    fn land(&mut self) {
+        if let Some(metal) = self.metal.as_ref().filter(|metal| metal.flying.len() > FLYING) {
             msg![metal.flying[0].commands.id(), "waitUntilCompleted"];
         }
         self.reap();
@@ -681,21 +743,27 @@ impl Resolver for Names<'_> {
 /// Puts a stream's rectangles where the device reads them, and notes what to encode.
 struct Writer<'a> {
     metal: &'a mut Metal,
-    ops: &'a mut Vec<Op>,
+    steps: &'a mut Vec<Step>,
+    /// The work of what comes next.
+    work: u64,
     failed: bool,
 }
 impl Writer<'_> {
     fn batch(&mut self) -> &mut Batch {
         self.metal.batch.as_mut().expect("`submit` made it")
     }
-    fn mark(&mut self) -> (usize, usize, usize) {
+    fn mark(&mut self) -> (usize, usize) {
         let batch = self.batch();
-        (batch.chunks.len(), batch.filled, batch.instances)
+        (batch.chunks.len(), batch.filled)
     }
-    fn rewind(&mut self, (chunks, filled, instances): (usize, usize, usize)) {
+    fn rewind(&mut self, (chunks, filled): (usize, usize)) {
         let batch = self.batch();
         batch.chunks.truncate(chunks);
-        (batch.filled, batch.instances) = (filled, instances);
+        batch.filled = filled;
+    }
+    fn push(&mut self, op: Op) {
+        let work = core::mem::take(&mut self.work);
+        self.steps.push(Step { op, work });
     }
 
     /// Room for `count` instances in a row: their chunk, their index there, and their memory.
@@ -718,51 +786,62 @@ impl Writer<'_> {
         let batch = self.batch();
         let (chunk, first) = (batch.chunks.len() - 1, batch.filled);
         batch.filled += count;
-        batch.instances += count;
         // SAFETY: `first` is below the chunk's `CHUNK` instances.
         Some((chunk, first, unsafe { batch.chunks[chunk].base.add(first) }))
     }
 
-    fn put(&mut self, pipeline: u32, color: u32, texture: u64, buffer: u64, rect: [u32; 4], params: &[u32; 16], table: u32) {
-        let Some((chunk, first, at)) = self.room(1) else { return };
-        let params = core::array::from_fn(|i| params[i]);
-        // SAFETY: room for one, aligned as the start of the memory is, which the device does not read
-        // before this stream is encoded.
-        unsafe { at.write(Instance { rect: rect.map(|v| v as u16), color, table, params }) };
-        if let Some(Op::Draw(run)) = self.ops.last_mut() {
-            let same = (run.pipeline, run.texture, run.buffer, run.chunk, run.first + run.count) == (pipeline, texture, buffer, chunk, first);
-            if same {
-                run.count += 1;
-                return;
-            }
-        }
-        self.ops.push(Op::Draw(Run { pipeline, texture, buffer, chunk, first, count: 1 }));
-    }
 }
 impl Sink for Writer<'_> {
+    fn costs(&mut self, steps: u64) {
+        self.work = steps;
+    }
     fn target(&mut self, target: u64) {
-        self.ops.push(Op::Target(target));
+        self.push(Op::Target(target));
     }
     fn clear(&mut self, color: u32, rect: Option<[u32; 4]>) {
         match rect {
-            None => self.ops.push(Op::Clear(color)),
-            Some(rect) => self.put(pipeline::SOLID, color, 0, 0, rect, &[0; 16], 0),
+            None => self.push(Op::Clear(color)),
+            Some(rect) => self.draw(pipeline::SOLID, color, 0, 0, rect, &[0; 16]),
         }
     }
     fn draw(&mut self, pipeline: u32, color: u32, texture: u64, buffer: u64, rect: [u32; 4], params: &[u32; 16]) {
+        let edges = match pipeline {
+            pipeline::TRIANGLE => match edges(params) {
+                Some(edges) => Some(edges),
+                None => return,
+            },
+            _ => None,
+        };
+        // A triangle's edges are nine whole numbers, in the room of the two instances before its own: the
+        // device reads both from one chunk.
+        const EDGES: usize = 2;
+        let before = if edges.is_some() { EDGES } else { 0 };
+        let Some((chunk, first, at)) = self.room(before + 1) else { return };
         let mut table = 0;
-        if pipeline == pipeline::TRIANGLE {
-            let Some(edges) = edges(params) else { return };
-            // Nine whole numbers, in the room of two instances.
-            let Some((_, first, at)) = self.room(2) else { return };
+        if let Some(edges) = edges {
             // SAFETY: 72 bytes in the room of 96, aligned to 16.
             unsafe { at.cast::<[i64; 9]>().write(edges) };
             table = (first * INSTANCE / 8) as u32;
         }
-        self.put(pipeline, color, texture, buffer, rect, params, table);
+        let params = core::array::from_fn(|i| params[i]);
+        let first = first + before;
+        // SAFETY: in the room just made, aligned as the start of the memory is, which the device does not
+        // read before this stream is encoded.
+        unsafe { at.add(before).write(Instance { rect: rect.map(|v| v as u16), color, table, params }) };
+        let work = self.work;
+        if let Some(Step { op: Op::Draw(run), work: sum }) = self.steps.last_mut() {
+            let same = (run.pipeline, run.texture, run.buffer, run.chunk, run.first + run.count) == (pipeline, texture, buffer, chunk, first);
+            if same && *sum + work <= SEND_WORK {
+                run.count += 1;
+                *sum += work;
+                self.work = 0;
+                return;
+            }
+        }
+        self.push(Op::Draw(Run { pipeline, texture, buffer, chunk, first, count: 1 }));
     }
     fn copy(&mut self, source: u64, destination: u64, rect: [u32; 6], staged: bool) {
-        self.ops.push(Op::Copy { source, destination, rect, staged });
+        self.push(Op::Copy { source, destination, rect, staged });
     }
 }
 
@@ -856,14 +935,27 @@ pub fn buffer_create(size: u64) -> Result<u64, i64> {
 
 /// Let go of a resource. The device keeps what it still needs of it.
 pub fn resource_destroy(handle: u64) -> i64 {
-    let mut gpu = gpu();
-    // An encoder may be open on it, and its name must not come to mean another.
-    if let Some(metal) = &mut gpu.metal {
-        if metal.batch.as_ref().is_some_and(|batch| batch.encoder.as_ref().is_some_and(|open| open.target == handle)) {
-            let _ = metal.outside();
+    pool(|| {
+        let mut gpu = gpu();
+        // An encoder may be open on it, and its name must not come to mean another.
+        if let Some(metal) = &mut gpu.metal {
+            if metal.batch.as_ref().is_some_and(|batch| batch.encoder.as_ref().is_some_and(|open| open.target == handle)) {
+                let _ = metal.outside();
+            }
         }
-    }
-    if gpu.resources.remove(&handle).is_some() { 0 } else { -EINVAL }
+        let bytes = match gpu.resources.remove(&handle) {
+            Some(Resource::Image(image)) => image_bytes(&image),
+            Some(Resource::Buffer(buffer)) => buffer.size,
+            None => return -EINVAL,
+        };
+        // The open command buffer may be what keeps it.
+        gpu.keep(bytes);
+        0
+    })
+}
+
+fn image_bytes(image: &Image) -> u64 {
+    u64::from(image.width) * u64::from(image.height) * u64::from(format::bytes(image.format))
 }
 
 /// Write `rect` (`x, y, width, height`) of a texture from rows of `pixels` that are `stride` bytes
@@ -881,6 +973,14 @@ pub fn upload(context: u64, resource: u64, rect: [u32; 4], pixels: &[u8], stride
 }
 
 impl Gpu {
+    /// Count memory that only the open command buffer keeps, and send that one where it is enough.
+    fn keep(&mut self, bytes: u64) {
+        if let Some(metal) = &mut self.metal {
+            metal.holds(bytes);
+        }
+        self.send_enough(self.fences);
+    }
+
     fn upload(&mut self, context: u64, handle: u64, [x, y, w, h]: [u32; 4], pixels: &[u8], stride: usize, source: u32) -> Result<(), i64> {
         self.metal(context)?;
         let row = w as usize * abi::upload_source::bytes(source) as usize;
@@ -894,7 +994,9 @@ impl Gpu {
                 if !abi::upload_source::fits(source, kind::BUFFER, 0) || !inside(buffer.size, 1) {
                     return Err(-EINVAL);
                 }
+                let mut old = 0;
                 if buffer.used > self.done {
+                    old = buffer.size;
                     // The device may still read it: it keeps the old memory, and this is new.
                     let (new, bytes) = metal.shared(buffer.size as usize)?;
                     // SAFETY: two pieces of memory of that size.
@@ -907,6 +1009,7 @@ impl Gpu {
                 if let Some(open) = self.metal.as_mut().and_then(|m| m.batch.as_mut()).and_then(|b| b.encoder.as_mut()) {
                     open.buffer = 0;
                 }
+                self.keep(old);
                 Ok(())
             }
             Some(Resource::Image(image)) => {
@@ -941,7 +1044,9 @@ impl Gpu {
                     msg![encoder, "copyFromBuffer:sourceOffset:sourceBytesPerRow:sourceBytesPerImage:sourceSize:toTexture:destinationSlice:destinationLevel:destinationOrigin:",
                         staging.id(), 0usize, wide, wide * h as usize, MtlSize { width: w as usize, height: h as usize, depth: 1 },
                         texture, 0usize, 0usize, MtlOrigin { x: x as usize, y: y as usize, z: 0 }];
-                })
+                })?;
+                self.keep((wide * h as usize) as u64);
+                Ok(())
             }
             None => Err(-EINVAL),
         }

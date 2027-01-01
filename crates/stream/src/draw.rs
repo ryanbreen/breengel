@@ -88,7 +88,6 @@ pub fn valid(pipe: u32, a: &[u32; 16], tex: Option<SourceInfo>) -> bool {
                 && a[3] <= 16384
                 && a[6] > 0
                 && a[7] > 0
-                && tex.is_some_and(|t| a[6] <= t.width && a[7] <= t.height)
                 && (pipe != p::BOX_FILTER || (a[6] >= a[2] && a[7] >= a[3]))
         }
         p::COVERAGE => {
@@ -111,8 +110,38 @@ pub fn valid(pipe: u32, a: &[u32; 16], tex: Option<SourceInfo>) -> bool {
         _ => true,
     }
 }
-/// Shader execution is bounded to the target and caller clip. Additional source and
-/// shape predicates are evaluated on the device; these bounds describe geometry.
+/// Whether every texel that the instance names is in its texture. What is not drawn because of the target or
+/// the scissor counts too: whether a stream is good does not depend on where its target ends. A rectangle
+/// without pixels names none, except where the parameters alone give the source rectangle.
+pub fn inside(pipe: u32, rect: [i32; 4], a: &[u32; 16], tex: SourceInfo) -> bool {
+    let s = a.map(|v| i64::from(v as i32));
+    let [x0, y0, x1, y1] = rect.map(i64::from);
+    let (width, height) = (i64::from(tex.width), i64::from(tex.height));
+    let within = |x: i64, y: i64, w: i64, h: i64| x >= 0 && y >= 0 && x + w <= width && y + h <= height;
+    if matches!(pipe, p::NEAREST_SCALED | p::BOX_FILTER) {
+        // A size has no sign.
+        return within(s[4], s[5], i64::from(a[6]), i64::from(a[7]));
+    }
+    if pipe == p::BITMAP_TEXT {
+        // A row of bits is one texel.
+        return within(s[2], s[3], if a[7] != 0 { s[4] } else { 1 }, s[5]);
+    }
+    if x1 <= x0 || y1 <= y0 {
+        return true;
+    }
+    match pipe {
+        p::COPY => within(x0 + s[0], y0 + s[1], x1 - x0, y1 - y0),
+        p::COPY_SCALED => {
+            let texel = |at: i64, origin: i64, first: i64| (at - origin).div_euclid(s[4]) + first;
+            let (left, top) = (texel(x0, s[0], s[2]), texel(y0, s[1], s[3]));
+            within(left, top, texel(x1 - 1, s[0], s[2]) + 1 - left, texel(y1 - 1, s[1], s[3]) + 1 - top)
+        }
+        p::OVER | p::OVER_STRAIGHT | p::COVERAGE => within(x0 - s[0] + s[2], y0 - s[1] + s[3], x1 - x0, y1 - y0),
+        _ => true,
+    }
+}
+/// The part of an instance's rectangle that is in the target, the scissor, and the box of its shape or of its
+/// scaled picture, glyph, or row of bits. The device decides about the pixels inside a shape.
 pub fn clip(
     pipe: u32,
     i: Instance,
@@ -152,6 +181,8 @@ pub fn clip(
             a[0].max(a[2]).max(a[4]) + 1,
             a[1].max(a[3]).max(a[5]) + 1,
         ]),
+        p::NEAREST_SCALED | p::BOX_FILTER | p::COVERAGE_SPANS => Some([a[0], a[1], a[0] + a[2], a[1] + a[3]]),
+        p::BITMAP_TEXT => Some([a[0], a[1], a[0] + a[4] * a[6], a[1] + a[5] * a[6]]),
         _ => None,
     };
     let mut r = i.rect.map(i64::from);
@@ -172,56 +203,6 @@ pub fn clip(
         height,
         scissor,
     )
-}
-
-/// Intersect with the source footprint using wide geometry before any coordinate
-/// division. A surviving copy_scaled fetch is in range even if its intermediate
-/// two's-complement coordinate wraps a 32-bit word.
-pub fn source_clip(pipe: u32, mut i: Instance, source: Option<SourceInfo>) -> Option<Instance> {
-    let a = i.params.map(|v| v as i32 as i128);
-    let bound = match pipe {
-        p::COPY => {
-            let t = source?;
-            Some([-a[0], -a[1], t.width as i128 - a[0], t.height as i128 - a[1]])
-        }
-        p::COPY_SCALED => {
-            let t = source?;
-            let n = a[4];
-            Some([
-                a[0] - a[2] * n,
-                a[1] - a[3] * n,
-                a[0] + (t.width as i128 - a[2]) * n,
-                a[1] + (t.height as i128 - a[3]) * n,
-            ])
-        }
-        p::OVER | p::OVER_STRAIGHT | p::COVERAGE => {
-            let t = source?;
-            Some([
-                a[0] - a[2],
-                a[1] - a[3],
-                a[0] - a[2] + t.width as i128,
-                a[1] - a[3] + t.height as i128,
-            ])
-        }
-        p::NEAREST_SCALED | p::BOX_FILTER => Some([a[0], a[1], a[0] + a[2], a[1] + a[3]]),
-        p::BITMAP_TEXT => Some([a[0], a[1], a[0] + a[4] * a[6], a[1] + a[5] * a[6]]),
-        p::COVERAGE_SPANS => Some([a[0], a[1], a[0] + a[2], a[1] + a[3]]),
-        _ => None,
-    };
-    if let Some(b) = bound {
-        let r = i.rect.map(i128::from);
-        let r = [
-            r[0].max(b[0]),
-            r[1].max(b[1]),
-            r[2].min(b[2]),
-            r[3].min(b[3]),
-        ];
-        if r[2] <= r[0] || r[3] <= r[1] {
-            return None;
-        }
-        i.rect = r.map(|v| v.clamp(i32::MIN as i128, i32::MAX as i128) as i32);
-    }
-    Some(i)
 }
 
 pub fn encode(
@@ -376,19 +357,16 @@ mod tests {
         assert!(disjoint(&rs).unwrap());
     }
     #[test]
-    fn formatted_copy_preserves_clipping_and_rejects_invalid_metadata() {
+    fn a_copy_s_third_parameter_is_a_flag_and_the_rest_are_0() {
         let tex = Some(stream::SourceInfo { width: 5, height: 4, format: 0, invalid: false });
-        let mut i = Instance { rect: [0, 0, 8, 8], params: [0; 16] };
-        i.params[0] = (-2i32) as u32;
-        i.params[1] = (-1i32) as u32;
-        i.params[2] = 1;
-        assert!(valid(p::COPY, &i.params, tex));
-        assert_eq!(source_clip(p::COPY, i, tex).unwrap().rect, [2, 1, 7, 5]);
-        i.params[2] = 2;
-        assert!(!valid(p::COPY, &i.params, tex));
-        i.params[2] = 0;
-        i.params[3] = 1;
-        assert!(!valid(p::COPY, &i.params, tex));
+        let mut params = [0; 16];
+        params[..3].copy_from_slice(&[(-2i32) as u32, (-1i32) as u32, 1]);
+        assert!(valid(p::COPY, &params, tex));
+        params[2] = 2;
+        assert!(!valid(p::COPY, &params, tex));
+        params[2] = 0;
+        params[3] = 1;
+        assert!(!valid(p::COPY, &params, tex));
     }
     #[test]
     fn parameters_and_unused_handles_are_atomic_refusals() {

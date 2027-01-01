@@ -286,6 +286,8 @@ impl Run {
     /// into the geometry buffer. Returns the last submission's fence.
     fn send(self) -> Result<Option<bgl::Fence>, Error> {
         if self.steps.is_empty() { return Ok(None); }
+        // What a change of target counts in the work, rounded up by the commands (docs/stream.md).
+        const PASS: u64 = (1 << 19) + (1 << 14);
         let budget = abi::limits::WORK / 2;
         let mut held = scratch_lock()?;
         device::with(|d| {
@@ -298,9 +300,10 @@ impl Run {
                 while let Some(s) = self.steps.get(end) {
                     let new = match s.draw { Draw::Spans { table, .. } if placed[table].is_none() => Some(table), _ => None };
                     let more = new.map_or(0, |t| self.tables[t].bytes().len());
-                    if end > start && (work + s.cost > budget || bytes + more > TABLE_BYTES) { break; }
+                    let cost = s.cost + PASS;
+                    if end > start && (work + cost > budget || bytes + more > TABLE_BYTES) { break; }
                     if let Some(t) = new { placed[t] = Some(bytes); members.push(t); }
-                    (work, bytes, end) = (work + s.cost, bytes + more, end + 1);
+                    (work, bytes, end) = (work + cost, bytes + more, end + 1);
                 }
                 let sent = (|| {
                     let buffer = if bytes > 0 { geometry_buffer(&mut held.geometry, d.context.handle(), bytes as u64)? } else { 0 };

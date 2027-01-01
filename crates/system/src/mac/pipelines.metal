@@ -75,8 +75,17 @@ fragment float4 box_filter(Quad in [[stage_in]], Texture source [[texture(0)]]) 
     uint2 at = uint2(in.position.xy) - in.p.xy;
     uint2 from = at * in.q.zw / in.p.zw, to = (at + 1) * in.q.zw / in.p.zw;
     uint4 sum = 0;
-    for (uint y = from.y; y < to.y; y++)
-        for (uint x = from.x; x < to.x; x++) sum += bytes(source.read(uint2(x, y) + in.q.xy));
+    for (uint y = from.y; y < to.y; y++) {
+        // Eight reads at a time, which the device does side by side: a pixel can be a million of them.
+        uint x = from.x;
+        for (; x + 8 <= to.x; x += 8) {
+            uint2 row = uint2(x, y) + in.q.xy;
+            float4 eight = source.read(row) + source.read(row + uint2(1, 0)) + source.read(row + uint2(2, 0)) + source.read(row + uint2(3, 0))
+                + source.read(row + uint2(4, 0)) + source.read(row + uint2(5, 0)) + source.read(row + uint2(6, 0)) + source.read(row + uint2(7, 0));
+            sum += bytes(eight);
+        }
+        for (; x < to.x; x++) sum += bytes(source.read(uint2(x, y) + in.q.xy));
+    }
     uint count = (to.x - from.x) * (to.y - from.y);
     return unit(uint4(((sum + count / 2) / count).rgb, 255));
 }

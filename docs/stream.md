@@ -49,7 +49,7 @@ A parameter that a pipeline does not use is 0, or the stream is refused. In `COP
 | 2 `COPY_SCALED` | ox, oy, tx, ty, n | the texel `(tx + ⌊(x − ox) / n⌋, ty + ⌊(y − oy) / n⌋)` |
 | 3 `NEAREST_SCALED` | ox, oy, w, h, tx, ty, sw, sh | the texel `(tx + ⌊(x − ox) × sw / w⌋, ty + ⌊(y − oy) × sh / h⌋)` |
 | 4 `BOX_FILTER` | the same | the mean of the texels that the pixel covers, rounded to the nearest, with alpha 255 |
-| 5 `OVER` | ox, oy, tx, ty | `s + div255(d × (255 − s.a))` in each channel |
+| 5 `OVER` | ox, oy, tx, ty | `s + div255(d × (255 − s.a))` in each channel, and 255 where that is more |
 | 6 `OVER_STRAIGHT` | the same | as `OVER`, after `s.rgb = div255(s.rgb × s.a)` |
 | 7 `COVERAGE` | ox, oy, tx, ty, lcd | `div255(f × c + (255 − f) × d)`, with alpha 255. `f` is the texel, or with `lcd` one for each channel |
 | 8 `COVERAGE_SPANS` | ox, oy, w, h, at | the same, with `f` from a glyph's crossings (below) |
@@ -68,9 +68,50 @@ and in this order, with no fused multiplications, because the last bit counts.
 
 ## Checks and limits
 
-`stream::walk` reads a stream once, before any of it is drawn. It finds each resource through the caller, clips each rectangle,
-adds up the work, and tells a translator what is left. The first thing wrong refuses the whole stream, with the command's index and a
-number from `stream::error`. A stream has at most 65,536 draws, 1,048,576 instances, 64 MiB of buffers, and 2³¹ units of work.
+A stream may come from a stranger: a program can draw what another process sent it. `stream::walk` reads a stream once, before
+any of it is drawn. It finds each resource through the caller, clips each rectangle, adds up the work, and tells a translator
+what is left. The first thing wrong refuses the whole stream, with the command's index and a number from `stream::error`. The
+words, and the tables in buffers, must not change meanwhile: what another process can still write to is copied first.
+
+**Every source rectangle lies inside its texture**, or the stream is refused (`SOURCE_RECT`, 23). That holds for the texels that
+a rectangle names before it is cut to the target and the scissor, so a stream is good or not wherever it is drawn. For
+`NEAREST_SCALED`, `BOX_FILTER`, and `BITMAP_TEXT` it holds for the source rectangle in the parameters, where a row of bits is one
+texel. A rectangle of no pixels names no texels.
+
+| Limit | At most |
+| --- | --- |
+| a stream | 80 MiB |
+| commands that draw, clear, or copy | 65,536 |
+| instances | 1,048,576 |
+| buffers | 64, and 64 MiB in all |
+| work in all | 2³¹ steps |
+| work in one pixel of one instance | 2²⁹ steps |
+
+Work is what a stream costs a device. Each command counts 2¹² steps and each instance 2⁸, drawn or not. To begin on a target
+counts 2¹⁹: for a `CLEAR` of all of it, for each `COPY`, and for the first draw after either or after a `BEGIN` of another target.
+That is one price for every size, because a device was measured to take as long for a small target as for a large one. Then each
+pixel counts, by its pipeline:
+
+| Steps of a pixel | Pipelines |
+| --- | --- |
+| 1 | `SOLID`, `COPY`, and the commands `CLEAR` and `COPY` |
+| 128 | `OVER`, `OVER_STRAIGHT` |
+| 256 | `COVERAGE`, `BITMAP_TEXT` |
+| 2,048 | `CIRCLE_FILL`, `CIRCLE_OUTLINE` |
+| 4,096 | `ROUNDED_RECT`, `TRIANGLE` |
+| 8,192 | `COPY_SCALED`, `NEAREST_SCALED`, `LINE` |
+| 32,768 | `GRADIENT_V` |
+| 8,192, and as many for each crossing of its row | `COVERAGE_SPANS` |
+| 16,384, and 512 for each texel that it may cover | `BOX_FILTER` |
+
+A blended command also counts the pixels of the box around its rectangles. The one pixel's limit is there because a device gives
+up on a pixel that takes too long, and everything it holds is then lost. A picture that shrinks by more than that allows is
+shrunk in two steps, as `libgfx` does.
+
+On an M-series Mac, the slowest streams that these limits let through took about half a second, and one reading 1.35 seconds.
+They are those of some 4,000 changes of target or copies. All others that were tried took less than 0.2 seconds.
+`crates/system/tests/costs.rs` measures it. A stream that is refused draws nothing, and the program goes on. So it does when the
+device is lost ([below](#losing-the-device)).
 
 ## Order
 

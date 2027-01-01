@@ -195,6 +195,20 @@ pub fn blit_stretched(dst: &mut Surface, src: &dyn Source, to: Rect, from: Rect)
     } else {
         (pipeline::NEAREST_SCALED, abi::draw::steps(pipeline::NEAREST_SCALED).expect("nearest weight"))
     };
+    // A device gives up on a pixel that is the mean of more than about a million (docs/stream.md): that is shrunk twice.
+    const PIXEL: u64 = 1 << 29;
+    if cost > PIXEL {
+        let once = |from: i32, to: i32| (to as i64 * 512).min(from as i64) as i32;
+        let between = Rect { x: 0, y: 0, w: once(from.w, to.w), h: once(from.h, to.h) };
+        match Surface::new(between.w as usize, between.h as usize, Format::BGRX) {
+            Ok(mut small) => {
+                small.batch(|small| blit_stretched(small, src, between, from));
+                blit_stretched(dst, &small, to, between);
+            }
+            Err(_) => dst.fail(-abi::errno::ENOMEM),
+        }
+        return;
+    }
     let whole = Box64::of(to.x, to.y, to.w, to.h);
     let v = whole.intersect(&dst.clip_box());
     if v.is_empty() {

@@ -7,3 +7,6 @@ description = "What BreenGL asks of a system, for macOS: its graphics device, wi
 
 [dependencies]
 breengel-stream = { path = "../stream" }
+
+[dev-dependencies]
+libgfx-ref = { path = "../libgfx-ref" }

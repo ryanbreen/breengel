@@ -1,5 +1,7 @@
-//! The words that BreenGL's other systems take, and the kernel's own: one command stream has to mean the
-//! same in both, and so do the numbers of events and of a window's state.
+//! The words that BreenGL's other systems take, and the kernel's own: a command stream that both take has to
+//! mean the same in both, and so do the numbers of events and of a window's state. BreenGL refuses more: a
+//! source rectangle that leaves its texture, where the kernel leaves out the pixels that have no texel, and a
+//! stream whose commands cost more than the kernel counts.
 use breengel_stream as ours;
 use breengel_system::{gpu::abi as kernel, window::abi as window};
 
@@ -69,13 +71,13 @@ fn both_validators_take_and_refuse_the_same_streams() {
     let other = kernel::stream::validate(&words[..], &Kernel).expect("a stream to begin with");
     assert_eq!((plan.commands, plan.draws, plan.instances, plan.area, plan.drawn), (other.commands, other.draws, other.instances, other.area, other.drawn));
 
-    // One word of it is another: what would be refused in one place would be refused in both.
+    // One word of it is another: what the kernel refuses is refused here, for the same command or an earlier one.
     let mut seed = 0x9e37_79b9_7f4a_7c15u64;
     let mut next = |below: usize| {
         seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
         (seed >> 33) as usize % below
     };
-    let (mut taken, mut refused) = (0, 0);
+    let (mut taken, mut refused, mut stricter) = (0, 0, 0);
     for _ in 0..50_000 {
         let mut changed = words.clone();
         let at = next(changed.len());
@@ -85,12 +87,19 @@ fn both_validators_take_and_refuse_the_same_streams() {
             2 => 0u32.wrapping_sub(next(1000) as u32),
             _ => next(1 << 20) as u32,
         };
-        let a = ours::stream::validate(&changed[..], &Ours).map(|p| (p.area, p.drawn)).map_err(|e| e.index);
+        let a = ours::stream::validate(&changed[..], &Ours).map(|p| (p.area, p.drawn));
         let b = kernel::stream::validate(&changed[..], &Kernel).map(|p| (p.area, p.drawn)).map_err(|e| e.index);
+        let more = a.as_ref().err().filter(|e| matches!(e.error, ours::stream::error::SOURCE_RECT | ours::stream::error::WORK_LIMIT));
+        if let Some(refusal) = more {
+            assert!(b.err().is_none_or(|index| refusal.index <= index), "word {at} is {:#x}", changed[at]);
+            stricter += 1;
+            continue;
+        }
+        let a = a.map_err(|e| e.index);
         assert_eq!(a, b, "word {at} is {:#x}", changed[at]);
         if a.is_ok() { taken += 1 } else { refused += 1 }
     }
-    assert!(taken > 5_000 && refused > 5_000, "{taken} taken, {refused} refused");
+    assert!(taken > 5_000 && refused > 5_000 && stricter < 10_000, "{taken} taken, {refused} refused, and {stricter} only here");
 }
 
 #[test]

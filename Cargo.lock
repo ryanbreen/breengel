@@ -66,6 +66,7 @@ name = "breengel-system"
 version = "0.1.0"
 dependencies = [
  "breengel-stream",
+ "libgfx-ref",
 ]
 
 [[package]]
