@@ -1,5 +1,6 @@
 //! A page that several processes map, with one writer: a sequence word, and then a document.
 
+use core::marker::PhantomData;
 use core::sync::atomic::{AtomicU64, AtomicU8, Ordering};
 
 /// What a page carries.
@@ -9,12 +10,13 @@ pub trait Document: Sized {
     fn read_from(bytes: &[u8]) -> Result<Self, String>;
 }
 
-pub struct Page<'a> {
+pub struct Page<'a, D> {
     sequence: &'a AtomicU64,
     bytes: &'a [AtomicU8],
+    document: PhantomData<D>,
 }
 
-impl<'a> Page<'a> {
+impl<'a, D: Document> Page<'a, D> {
     /// Borrow a mapping.
     ///
     /// # Safety
@@ -26,7 +28,7 @@ impl<'a> Page<'a> {
         }
         // SAFETY: the caller's promise; both types are atomics, which may change under a reference.
         Ok(unsafe {
-            Self { sequence: &*addr.cast::<AtomicU64>(), bytes: core::slice::from_raw_parts(addr.add(8).cast::<AtomicU8>(), len - 8) }
+            Self { sequence: &*addr.cast::<AtomicU64>(), bytes: core::slice::from_raw_parts(addr.add(8).cast::<AtomicU8>(), len - 8), document: PhantomData }
         })
     }
 
@@ -34,7 +36,7 @@ impl<'a> Page<'a> {
     ///
     /// # Safety
     /// The mapping is writable, and the caller is its one writer.
-    pub unsafe fn publish<D: Document>(&self, document: &D) -> Result<(), String> {
+    pub unsafe fn publish(&self, document: &D) -> Result<(), String> {
         let sequence = self.sequence.load(Ordering::SeqCst);
         if sequence & 1 != 0 { return Err("tree writer already active".into()); }
         let next = sequence.checked_add(2).ok_or("tree sequence exhausted")?;
@@ -48,7 +50,7 @@ impl<'a> Page<'a> {
 
     /// Try to copy it once: nothing when nothing is published, or while it is being written. The caller
     /// has its own limit of tries.
-    pub fn snapshot<D: Document>(&self) -> Result<Option<D>, String> {
+    pub fn snapshot(&self) -> Result<Option<D>, String> {
         let before = self.sequence.load(Ordering::SeqCst);
         if before == 0 || before & 1 != 0 { return Ok(None); }
         let mut bytes = Vec::new();

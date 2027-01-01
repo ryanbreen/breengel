@@ -1,6 +1,5 @@
-//! Literal clock-page checks from BreenGL §9.1, independent of the provider.
-#[path = "../src/clock.rs"]
-mod clock;
+//! A session whose clock a test steps: the page that it is in (docs/breengel.md, section 9.1).
+use breengel_system::ui_clock as clock;
 
 #[test]
 fn shared_page_tracks_epochs_without_reading_real_time() {

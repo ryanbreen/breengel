@@ -1,0 +1,78 @@
+//! Windows: system call 414, and what Breenix's compositor has of the rest.
+
+use core::sync::atomic::Ordering;
+use core::time::Duration;
+
+pub use crate::shared::more;
+pub use libbreenix::window::*;
+use libbreenix::{errno::Errno, error::Error};
+
+/// The pages that a window's trees go to, one with each of its buffers, and the count of who reads
+/// them.
+pub struct Trees {
+    pages: *mut u8,
+    /// Bytes to a page.
+    page: usize,
+    buffers: usize,
+    readers: abi::MapTree,
+}
+
+// SAFETY: the mappings belong to the process, and only this value writes to the pages.
+unsafe impl Send for Trees {}
+
+impl Trees {
+    /// The pages of a window that `create` made, which the kernel keeps until the window is destroyed.
+    pub fn of(window: &abi::Create) -> Result<Self, Error> {
+        let readers = map_tree_readers(window.id)?;
+        Ok(Self { pages: window.tree as *mut u8, page: window.tree_kib as usize * 1024, buffers: window.buffers as usize, readers })
+    }
+
+    /// How many readers the window's tree has.
+    pub fn readers(&self) -> u64 {
+        // SAFETY: the kernel's own page, aligned and readable until it is unmapped, which `drop` does.
+        let state = unsafe { &*(self.readers.addr as *const abi::TreeReaderState) };
+        state.readers.load(Ordering::Acquire)
+    }
+
+    /// The page that goes with `buffer`, which the caller has acquired.
+    pub fn page(&mut self, buffer: u32) -> &mut [u8] {
+        if buffer as usize >= self.buffers {
+            return &mut [];
+        }
+        // SAFETY: a page of the mapping that CREATE made, which is as long as all of them. Nobody reads
+        // or writes the page of a buffer from its ACQUIRE to its COMMIT.
+        unsafe { core::slice::from_raw_parts_mut(self.pages.add(buffer as usize * self.page), self.page) }
+    }
+}
+
+impl Drop for Trees {
+    fn drop(&mut self) {
+        let _ = libbreenix::memory::munmap(self.readers.addr as *mut u8, self.readers.len as usize);
+    }
+}
+
+/// When to draw the frame after one that was drawn at `last`. The compositor does not tell its windows
+/// when it shows the next picture.
+pub fn next_frame_ns(_id: u64, last: u64) -> u64 {
+    last.saturating_add(Duration::from_millis(16).as_nanos() as u64)
+}
+
+/// Device pixels to the logical unit, which is the same on the whole desktop.
+pub fn scale(_id: u64) -> u32 {
+    crate::gpu::current_mode().map_or(1, |mode| mode.scale)
+}
+
+/// Breenix has no touchpad that says more than a wheel does.
+pub fn set_fine_scroll(_id: u64, _fine: bool) -> Result<(), Error> {
+    Err(Errno::ENOSYS.into())
+}
+
+/// Breenix has no input methods, which would open their windows there.
+pub fn set_caret(_id: u64, _caret: abi::Rect) -> Result<(), Error> {
+    Ok(())
+}
+
+/// The compositor does not take this from a program: the user fills the screen with a window.
+pub fn set_full_screen(_id: u64, _full: bool) -> Result<(), Error> {
+    Err(Errno::ENOSYS.into())
+}

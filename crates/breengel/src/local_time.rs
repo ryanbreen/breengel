@@ -5,17 +5,17 @@
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use breengel_system::local_time as system;
-pub use system::{hours_24, offset, read_hours_24};
+pub use system::*;
 
 /// The zone's short name at `secs`: both halves of the year of US Eastern time are ET.
-fn label(secs: i64) -> String {
+fn zone_name(secs: i64) -> String {
     let label = system::label(secs);
     if matches!(label.as_str(), "EST" | "EDT") { "ET".into() } else { label }
 }
 
 fn time_of_day(secs: i64, seconds: bool) -> String {
     let second = (secs + offset(secs)).rem_euclid(86_400);
-    format!("{} {}", libbui::clock::time_of_day(second, seconds, hours_24()), label(secs))
+    format!("{} {}", libbui::clock::time_of_day(second, seconds, hours_24()), zone_name(secs))
 }
 
 /// `secs` after the epoch as a clock shows it: `3:42:07 PM ET`, or `15:42:07 ET` with 24 hours.
