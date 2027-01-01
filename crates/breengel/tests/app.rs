@@ -32,6 +32,7 @@ impl App for Notes {
             UiEvent::SecondaryPress { x, y } => self.log.push(format!("right press {x},{y}")),
             UiEvent::OtherButton { button, pressed, x, y } => self.log.push(format!("{button:#x} {pressed} {x},{y}")),
             UiEvent::Focus(stop) => self.log.push(format!("focus {stop:?}")),
+            UiEvent::Open(path) => self.log.push(format!("open {}", path.display())),
             UiEvent::Frame { elapsed_ms } => self.log.push(format!("frame {elapsed_ms}")),
             _ => return Handled::NoChange,
         }
@@ -68,6 +69,21 @@ fn started(app: &mut Notes) -> Runner<'_, Notes> {
     runner.layout();
     assert_eq!(runner.next(false), Next::Frame);
     runner
+}
+
+#[test]
+fn a_path_that_lost_a_part_is_not_joined_to_the_next() {
+    let mut app = Notes::default();
+    let mut runner = started(&mut app);
+    let part = |path: &str, whole| event(0, Event::Open { path: path.into(), whole });
+    for delivered in [
+        part("/a/long", false), part("/picture", true),
+        part("/another/long", false), event(0, Event::Overflow { lost: 1 }), part("/b", true),
+    ] {
+        runner.deliver(&delivered);
+    }
+    drop(runner);
+    assert_eq!(app.log[1..], ["open /a/long/picture", "open /b"]);
 }
 
 #[test]

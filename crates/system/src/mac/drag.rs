@@ -20,7 +20,44 @@ const DATA: &str = "dev.breengel.data";
 thread_local! {
     /// What is over a window of ours.
     static BOARD: RefCell<Option<Own>> = const { RefCell::new(None) };
-    static ANSWER: Cell<u32> = const { Cell::new(0) };
+    static ASKED: Cell<Option<Asked>> = const { Cell::new(None) };
+}
+
+/// A window was asked what a drop at a place, in device pixels, would do, and may have answered.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Asked {
+    window: u64,
+    at: (i32, i32),
+    answer: Option<u32>,
+    /// What it said of the place before this one.
+    before: Option<u32>,
+}
+impl Asked {
+    /// Ask about a place. What was said of it before stays; what was said of another does not count.
+    fn ask(before: Option<Self>, window: u64, at: (i32, i32)) -> Self {
+        match before {
+            Some(b) if (b.window, b.at) == (window, at) => b,
+            b => Self { window, at, answer: None, before: b.filter(|b| b.window == window).and_then(|b| b.answer.or(b.before)) },
+        }
+    }
+    fn answer(self, window: u64, at: (i32, i32), answer: u32) -> Self {
+        let answer = if (self.window, self.at) == (window, at) { Some(answer) } else { self.answer };
+        Self { answer, ..self }
+    }
+    /// The answer, where one came for this place.
+    fn of(self, window: u64, at: (i32, i32)) -> Option<u32> {
+        self.answer.filter(|_| (self.window, self.at) == (window, at))
+    }
+}
+/// An answer as AppKit's `NSDragOperation`.
+fn operation(answer: u32) -> usize {
+    const MOVE: usize = 16;
+    const COPY: usize = 1;
+    match answer {
+        1 => MOVE,
+        2 => COPY,
+        _ => 0,
+    }
 }
 
 /// The types that a window takes.
@@ -37,22 +74,29 @@ pub(super) fn kind(board: Id) -> Option<String> {
     if has(FILE) { Some("files".into()) } else { has(TEXT).then(|| "text".into()) }
 }
 
-pub(super) fn hover(_view: Id, board: Id) {
+/// A drag is at a place of a window, which is asked about it.
+pub(super) fn hover(window: u64, at: (i32, i32), board: Id) {
     BOARD.set(Own::share(board));
+    ASKED.set(Some(Asked::ask(ASKED.get(), window, at)));
 }
-pub(super) fn leave() {
+/// The drag is over.
+pub(super) fn end() {
     BOARD.set(None);
-    ANSWER.set(0);
+    ASKED.set(None);
 }
-/// The program's last answer, as AppKit's `NSDragOperation`.
-pub(super) fn answered() -> usize {
-    const MOVE: usize = 16;
-    const COPY: usize = 1;
-    match ANSWER.get() {
-        1 => MOVE,
-        2 => COPY,
-        _ => 0,
+/// The drag left a window. It may be over another by now.
+pub(super) fn leave(window: u64) {
+    if ASKED.get().is_some_and(|asked| asked.window == window) {
+        end();
     }
+}
+/// What the window said of a drop there, as AppKit's `NSDragOperation`; none where it said nothing yet.
+pub(super) fn answered(window: u64, at: (i32, i32)) -> Option<usize> {
+    ASKED.get().and_then(|asked| asked.of(window, at)).map(operation)
+}
+/// What it said of the place before, for the label.
+pub(super) fn answered_before(window: u64) -> Option<usize> {
+    ASKED.get().filter(|asked| asked.window == window).and_then(|asked| asked.before).map(operation)
 }
 
 /// One request: `BDRAG001`, its number, the length of its body, the window, and the body, as
@@ -69,11 +113,14 @@ pub fn request(request: &[u8], _replies: bool) -> io::Result<Vec<u8>> {
         1 => pool(|| start(view.id(), body)).map(|()| Vec::new()),
         2 => read(),
         3 => {
-            ANSWER.set(word(24).unwrap_or(0));
+            let (Some(answer), Some(x), Some(y)) = (word(24), word(28), word(32)) else {
+                return Err(io::ErrorKind::InvalidInput.into());
+            };
+            ASKED.set(ASKED.get().map(|asked| asked.answer(id, (x as i32, y as i32), answer)));
             Ok(Vec::new())
         }
         4 => {
-            leave();
+            leave(id);
             Ok(Vec::new())
         }
         5 => {
@@ -145,4 +192,28 @@ fn start(view: Id, body: &[u8]) -> io::Result<()> {
     }
     let session = msg![view, "beginDraggingSessionWithItems:event:source:", to_array(&items), from.id(), view; Id];
     if session.is_null() { Err(io::ErrorKind::PermissionDenied.into()) } else { Ok(()) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_answer_counts_for_its_window_and_place() {
+        let asked = Asked::ask(None, 1, (10, 10));
+        assert_eq!(asked.of(1, (10, 10)), None, "nobody has answered");
+        let asked = asked.answer(1, (10, 10), 2);
+        assert_eq!(asked.of(1, (10, 10)), Some(2));
+        assert_eq!(asked.of(1, (11, 10)), None);
+        // AppKit asks again about the same place, also when nothing moves.
+        assert_eq!(Asked::ask(Some(asked), 1, (10, 10)).of(1, (10, 10)), Some(2));
+        // The same place of another window, and another place of the same one, whose label stays.
+        for (window, at, label) in [(2, (10, 10), None), (1, (10, 11), Some(2))] {
+            let next = Asked::ask(Some(asked), window, at);
+            assert_eq!((next.of(window, at), next.before), (None, label));
+            // A late answer for the place before is none for this one.
+            assert_eq!(next.answer(1, (10, 10), 2).of(window, at), None);
+            assert_eq!(next.answer(window, at, 0).of(window, at), Some(0));
+        }
+    }
 }

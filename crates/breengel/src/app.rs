@@ -109,8 +109,9 @@ pub trait App {
     fn draw(&mut self, fb: &mut Surface, theme: &Theme);
     /// What the window shows now, in logical units.
     fn tree(&self) -> Tree;
-    /// The user asked to close the window: false keeps it open, for an app that asks first or
-    /// has work to finish. It calls `Ui::quit` when it is ready.
+    /// The user asked to close the window, or the whole desktop ends: false keeps it open, for an app
+    /// that asks first or has work to finish. It calls `Ui::quit` when it is ready, or `Ui::stay` when
+    /// the user decided to go on.
     fn close(&mut self) -> bool {
         true
     }
@@ -142,6 +143,7 @@ pub struct Ui {
     raised: bool,
     now_ms: u64,
     quit: bool,
+    stay: bool,
     timers: Vec<(u64, u64, u64)>,
     animating: Option<bool>,
     title: Option<String>,
@@ -177,6 +179,7 @@ impl Ui {
             raised: false,
             now_ms: 0,
             quit: false,
+            stay: false,
             timers: Vec::new(),
             animating: None,
             title: None,
@@ -227,6 +230,11 @@ impl Ui {
     /// Close the window, without asking `App::close`.
     pub fn quit(&mut self) {
         self.quit = true;
+    }
+    /// Go on after `App::close` said false: the user decided so. Where the system waits to hear that, as
+    /// when the user shuts a Mac down, it hears it now.
+    pub fn stay(&mut self) {
+        self.stay = true;
     }
     pub fn set_title(&mut self, title: impl Into<String>) {
         self.title = Some(title.into());
@@ -541,6 +549,11 @@ impl<'a, A: App> Runner<'a, A> {
                 if again || text.is_empty() { return Handled::NoChange; }
                 self.send(&UiEvent::Key(KeyInput::text(text)))
             }
+            // The rest of a path may be among them.
+            Event::Overflow { .. } => {
+                self.opening.clear();
+                Handled::NoChange
+            }
             Event::CloseRequested => self.close(),
             Event::ResizeRequested { width, height } => {
                 self.resize = Some((*width, *height));
@@ -604,6 +617,9 @@ impl<'a, A: App> Runner<'a, A> {
         }
         if let Some(animating) = self.ui.animating.take() {
             win.set_animating(animating);
+        }
+        if core::mem::take(&mut self.ui.stay) {
+            win.stay();
         }
         if let Some(title) = self.ui.title.take() {
             if let Err(e) = win.set_title(&title) {

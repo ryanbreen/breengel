@@ -25,6 +25,7 @@ A new system is a third crate with the same names. `crates/suite` then says whet
 | `window::create`, `destroy`, `set_title`, `register`, `resize` | a window and its target | system call 414 | `NSWindow`, and a target of its own | `wl_surface` with `xdg_toplevel`. The title bar is the compositor's by `xdg-decoration`, or BreenGL's own where that is missing |
 | `window::acquire`, `commit`, `commit_no_change` | take a target, show it with what changed in it | three buffers that the compositor takes turns with | one target, copied to the layer's next drawable | `vkAcquireNextImageKHR` and `vkQueuePresentKHR`, with the same copy |
 | `window::next_frame_ns` | when the next frame should be drawn | 16 ms after the last | the screen's own ticks, up to 120 Hz | `wl_surface.frame` |
+| `window::stay` | the program was asked to close, and the user decided against it | nothing: nobody waits for that | AppKit's answer that the program does not end | nothing |
 | `window::scale` | device pixels to the unit, 1 to 4 | one for the desktop | the screen's backing scale | `fractional-scale-v1`, rounded up, with a `wp_viewport` |
 | `window::read_events`, `with_id(EVENT_FD)`, `io::poll_ns` | wait for events, and for a program's own descriptors | the window's ring | AppKit's loop on a second stack | the connection's descriptor, in one `poll` with the program's. No second stack |
 | `window::list` | which windows are in front, covered, or minimized | the kernel's | `NSWindow`'s | `xdg_toplevel`'s states |
@@ -69,8 +70,25 @@ with a number derived from the key's, and the app runner takes it once. An app o
 - A held key repeats. Where a user would rather have the list of accents, `defaults write ID ApplePressAndHoldEnabled -bool true` with
   the program's identifier gives that.
 
-`crates/system/src/mac/keying.rs` decides all this, and its test replays what macOS calls for the keys of eight layouts and input
+`crates/system/src/mac/keying.rs` decides all this, and its test replays what macOS calls for the keys of six layouts and input
 methods.
+
+## Windows, and the end of a program
+
+- What a window shows is always a frame that the program committed. On macOS the program draws into one target, and a frame that
+  could not be shown yet waits there. When the next is begun meanwhile, the waiting one is kept in a target of its own, until it is
+  shown or a newer one is committed. `crates/system/src/mac/frames.rs` decides this.
+- When the screen has no room for a frame, it is tried again with each of the screen's pictures until it is shown. The program hears
+  nothing of it, and an idle program sleeps again afterwards. A frame that is lost with the device is drawn again, as after a change
+  of size.
+- On macOS a program is asked to end by its menu, by the Dock, and when the user logs out or shuts down. Each of its windows then
+  hears `CloseRequested`, also when none of them is in front or all are in the Dock. AppKit waits for the answer, and the windows
+  hear everything meanwhile, so that the program can ask the user about work that is not saved. The program answers by ending, by
+  closing its last window, or by `Ui::stay` (`Window::stay`) when the user decided to go on, which also ends a shutdown. Without an
+  answer the system waits as long as it waits for every program. A program with no window ends at once.
+- What belongs to a window that the program closes lives until AppKit is back in its own loop, because the program may have had its
+  turn from inside one of the window's calls.
+- A drop is taken only if the window said so of the very place where it happens. The window has a second for that.
 
 ## What differs from system to system
 

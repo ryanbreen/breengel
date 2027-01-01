@@ -793,6 +793,12 @@ impl Window {
         let _ = window::set_fine_scroll(self.id, fine);
     }
 
+    /// The program goes on after a `CloseRequested`, because the user decided so. Where the system waits
+    /// for that answer, as when the user shuts a Mac down, it hears it now.
+    pub fn stay(&mut self) {
+        window::stay();
+    }
+
     /// Say where text goes in, in device pixels, for the windows that an input method opens there.
     pub fn set_caret(&mut self, x: i32, y: i32, w: i32, h: i32) {
         let _ = window::set_caret(self.id, abi::Rect::new(x, y, w, h));

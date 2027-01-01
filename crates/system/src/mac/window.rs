@@ -6,10 +6,11 @@
 
 use core::cell::RefCell;
 use core::ffi::c_void;
-use std::collections::VecDeque;
 
-use super::objc::{pool, string, Id, Own, Rect, Size, NIL};
-use super::runloop::{Alarm, Watched};
+use super::frames::Frames;
+use super::objc::{pool, string, Id, Own, Point, Rect, Size, NIL};
+use super::queue::Queue;
+use super::runloop::{default_mode, Alarm, Watched};
 use super::ui_clock::real_now_ns as now_ns;
 use super::{desktop, gpu, menu, turns, view};
 use crate::basic::{errno::Errno, error::Error, io::{self, PollFd}};
@@ -21,27 +22,20 @@ pub mod abi {
 pub use crate::shared::more;
 use abi::{event_kind as kind, win_flags, Plain, WindowEvent};
 
-/// The most events that wait in a window's queue. What comes after them is counted.
-const QUEUE: usize = 1024;
-
 pub(super) struct Win {
     pub id: u64,
     pub window: Own,
     pub view: Own,
     pub layer: Own,
-    pub target: u64,
-    pub width: u32,
-    pub height: u32,
+    frames: Frames,
     /// Device pixels to the point.
     pub scale: u32,
-    queue: VecDeque<WindowEvent>,
-    lost: u32,
+    queue: Queue,
     commit: u64,
     pixels: u64,
     meta: abi::Meta,
-    /// Whether it was ordered on the screen, and whether a frame waits until it can be seen.
+    /// Whether it was ordered on the screen.
     ordered: bool,
-    unseen: bool,
     pub covered: bool,
     pub minimized: bool,
     pub focused: bool,
@@ -77,6 +71,18 @@ pub(super) struct App {
     pub chord: Option<(u64, Own)>,
     /// One that the program did not take, for the menus.
     passed_on: Option<Own>,
+    ending: Ending,
+    /// What belonged to windows that are closed. AppKit may be inside one of their calls still, so
+    /// they live until it is back in its own loop.
+    gone: Vec<Own>,
+}
+
+/// Whether the program was asked to end, and whether AppKit waits for what it decides.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Ending {
+    No,
+    Asked,
+    Waits,
 }
 
 /// What ends the program's wait.
@@ -105,35 +111,18 @@ fn with<R>(id: u64, f: impl FnOnce(&mut Win) -> R) -> Result<R, Error> {
 
 impl Win {
     pub fn push(&mut self, event: WindowEvent) {
-        // A move that nobody has read yet gives way to the newer one, and so does a size.
-        let newest = matches!(event.kind, kind::POINTER_MOVE | kind::RESIZE_REQUESTED | kind::DRAG_OVER);
-        let full = self.queue.len() >= QUEUE;
-        match self.queue.back_mut() {
-            Some(last) if newest && last.kind == event.kind => *last = event,
-            _ if full => self.lost += 1,
-            _ => self.queue.push_back(event),
-        }
+        self.queue.push(event);
     }
-    /// Put in the parts of one thing: all of them, or none.
     pub fn push_all(&mut self, parts: Vec<WindowEvent>) {
-        if self.queue.len() + parts.len() <= QUEUE {
-            self.queue.extend(parts);
-        } else {
-            self.lost += parts.len() as u32;
-        }
+        self.queue.push_all(parts);
     }
-    fn read(&mut self, out: &mut [WindowEvent]) -> usize {
-        let mut count = 0;
-        while count < out.len() {
-            let Some(event) = self.queue.pop_front() else { break };
-            out[count] = event;
-            count += 1;
-        }
-        if count < out.len() && self.lost > 0 {
-            out[count] = WindowEvent { lost: core::mem::take(&mut self.lost), ..WindowEvent::new(kind::OVERFLOW) };
-            count += 1;
-        }
-        count
+    /// The size of its target.
+    pub fn size(&self) -> (u32, u32) {
+        self.frames.size
+    }
+    /// Whether a frame is to be shown that somebody would see.
+    pub fn owes(&self) -> bool {
+        self.ordered && !self.minimized && !self.covered && self.frames.waiting().is_some()
     }
 }
 
@@ -167,9 +156,10 @@ extern "C" fn before_sleep(_: *mut c_void, _: usize, _: *mut c_void) {
 
 /// AppKit's side of the thread: take its events for good.
 extern "C" fn appkit() -> ! {
-    let app = msg![class!("NSApplication"), "sharedApplication"; Id];
+    let app = view::application();
     loop {
         pool(|| {
+            drop(with_app(|app| core::mem::take(&mut app.gone)));
             if let Some(event) = with_app(|app| app.passed_on.take()).flatten() {
                 view::pass_on(&event);
             }
@@ -177,7 +167,7 @@ extern "C" fn appkit() -> ! {
             // All that is there already comes in before the program goes on.
             let until = if over { msg![class!("NSDate"), "distantPast"; Id] } else { msg![class!("NSDate"), "distantFuture"; Id] };
             const ANY: u64 = u64::MAX;
-            let event = msg![app, "nextEventMatchingMask:untilDate:inMode:dequeue:", ANY, until, string("kCFRunLoopDefaultMode"), true; Id];
+            let event = msg![app, "nextEventMatchingMask:untilDate:inMode:dequeue:", ANY, until, default_mode(), true; Id];
             if !event.is_null() {
                 view::send(app, event);
             } else if over {
@@ -187,6 +177,17 @@ extern "C" fn appkit() -> ! {
     }
 }
 
+/// Have AppKit's own loop go around once, when everything that it is inside of is done: an event for
+/// nobody ends its wait there.
+fn go_around() {
+    const FOR_THE_PROGRAM: usize = 15;
+    pool(|| {
+        let event = msg![class!("NSEvent"), "otherEventWithType:location:modifierFlags:timestamp:windowNumber:context:subtype:data1:data2:",
+            FOR_THE_PROGRAM, Point::default(), 0usize, 0.0f64, 0isize, NIL, 0i16, 0isize, 0isize; Id];
+        msg![view::application(), "postEvent:atStart:", event, false];
+    });
+}
+
 /// Let AppKit work until something of `windows` or `fds` comes, or `until`, or until it wants the
 /// program to draw.
 fn turn(windows: Vec<u64>, fds: Vec<PollFd>, until: u64) {
@@ -194,10 +195,15 @@ fn turn(windows: Vec<u64>, fds: Vec<PollFd>, until: u64) {
         .filter_map(|fd| Watched::new(fd.fd, fd.events & io::poll_events::POLLIN != 0, fd.events & io::poll_events::POLLOUT != 0))
         .collect();
     gpu::flush();
-    with_app(|app| {
+    let ended = with_app(|app| {
         app.waiting = Waiting { windows, until, fds };
         app.alarm.set((until != u64::MAX).then(|| until.saturating_sub(now_ns())));
+        app.windows.is_empty()
     });
+    // A program that was asked to end, and has no window left, has nothing to ask the user any more.
+    if ended == Some(true) {
+        decide(true);
+    }
     turns::to_appkit();
     with_app(|app| {
         app.alarm.set(None);
@@ -218,7 +224,7 @@ fn start() -> Result<(), Error> {
         return Err(Errno::ENOMEM.into());
     }
     pool(|| {
-        let app = msg![class!("NSApplication"), "sharedApplication"; Id];
+        let app = view::application();
         const REGULAR: isize = 0;
         msg![app, "setActivationPolicy:", REGULAR; bool];
         // A key that is held repeats, as everywhere in BreenGL; a program may say otherwise.
@@ -237,6 +243,8 @@ fn start() -> Result<(), Error> {
             files: Vec::new(),
             chord: None,
             passed_on: None,
+            ending: Ending::No,
+            gone: Vec::new(),
         }));
         msg![app, "finishLaunching"];
     });
@@ -294,10 +302,12 @@ pub fn create(width: u32, height: u32, _buffers: u32, _tree_kib: u32) -> Result<
     let (window_id, view_id) = (window.id(), view.id());
     let (id, number) = with_app(|app| {
         app.ids += 1;
+        let mut queue = Queue::default();
+        queue.push_all(core::mem::take(&mut app.files));
         app.windows.push(Win {
-            id: app.ids, window, view, layer: layer.clone(), target, width, height, scale,
-            queue: app.files.drain(..).collect(), lost: 0, commit: 0, pixels: 0, meta: abi::Meta::ZERO,
-            ordered: false, unseen: false, covered: false, minimized: false, focused: false, shown: (0, 0), together: false,
+            id: app.ids, window, view, layer: layer.clone(), frames: Frames::new(target, (width, height)), scale,
+            queue, commit: 0, pixels: 0, meta: abi::Meta::ZERO,
+            ordered: false, covered: false, minimized: false, focused: false, shown: (0, 0), together: false,
             cursor: 0, fine: false, owed: (0.0, 0.0), caret: abi::Rect::default(), typing: Default::default(), tick: 0, period: 0, link: None, frame_asked: 0,
         });
         (app.ids, app.windows.len())
@@ -354,7 +364,10 @@ pub fn destroy(id: u64) -> Result<u64, Error> {
         msg![gone.window.id(), "orderOut:", NIL];
         msg![gone.window.id(), "close"];
     });
-    gpu::resource_destroy(gone.target);
+    let Win { window, view, layer, link, frames, .. } = gone;
+    with_app(|app| app.gone.extend([window, view, layer].into_iter().chain(link)));
+    go_around();
+    frames.all().for_each(|target| _ = gpu::resource_destroy(target));
     Ok(0)
 }
 
@@ -365,7 +378,8 @@ pub fn list(out: &mut [abi::WinInfo]) -> Result<usize, Error> {
             let flag = |on: bool, flag| if on { flag } else { 0 };
             let flags = win_flags::REGISTERED | flag(!w.minimized, win_flags::VISIBLE) | flag(w.minimized, win_flags::MINIMIZED)
                 | flag(w.focused, win_flags::FOCUSED) | flag(w.covered && w.ordered, win_flags::COVERED);
-            *to = abi::WinInfo { id: w.id, flags, width: w.width, height: w.height };
+            let (width, height) = w.size();
+            *to = abi::WinInfo { id: w.id, flags, width, height };
         }
         app.windows.len()
     }).ok_or(Errno::ENOENT.into())
@@ -373,55 +387,90 @@ pub fn list(out: &mut [abi::WinInfo]) -> Result<usize, Error> {
 
 /// The target for the next frame: always the same one, with the last frame in it.
 pub fn acquire(id: u64, _timeout_ns: u64) -> Result<abi::Acquire, Error> {
-    let (view, commit) = with(id, |w| (w.view.clone(), w.commit))?;
+    let (view, commit, waits) = with(id, |w| (w.view.clone(), w.commit, w.frames.begin().then(|| (w.frames.target, w.size()))))?;
     view::use_screen(view.id());
+    if let Some((from, (width, height))) = waits {
+        // Without room for the copy, nothing is shown before the program commits.
+        if let Ok(copy) = target(width, height) {
+            if gpu::carry_over(from, copy).is_ok() {
+                with(id, |w| w.frames.keep(copy))?;
+            } else {
+                gpu::resource_destroy(copy);
+            }
+        }
+    }
     Ok(abi::Acquire { base: commit, replay_full: 1, ..abi::Acquire::default() })
 }
 
 /// Show what the target holds.
 pub fn commit(id: u64, _buffer: u32, _damage: &[abi::Rect], meta: Option<&abi::Meta>) -> Result<abi::Commit, Error> {
-    let done = with(id, |w| {
+    let (done, old) = with(id, |w| {
         w.commit += 1;
         w.pixels += 1;
         if let Some(meta) = meta {
             w.meta = *meta;
         }
-        w.unseen = true;
-        abi::Commit { commit_id: w.commit, pixel_gen: w.pixels }
+        (abi::Commit { commit_id: w.commit, pixel_gen: w.pixels }, w.frames.commit())
     })?;
+    old.map(gpu::resource_destroy);
     show(id)?;
     Ok(done)
 }
 
-/// Put the last frame on the screen, if it is not there and somebody could see it.
-pub(super) fn show(id: u64) -> Result<(), Error> {
-    let (layer, window, target, size, first, hidden, together) = with(id, |w| {
-        let first = !core::mem::replace(&mut w.ordered, true);
-        (w.layer.clone(), w.window.clone(), w.target, (w.width, w.height), first, w.minimized || w.covered, w.together)
+/// Put the last committed frame on the screen, if it is not there and somebody could see it. When the
+/// screen has no room for it, it is tried again with the screen's next picture.
+fn show(id: u64) -> Result<(), Error> {
+    let (layer, window, frame, first, together) = with(id, |w| {
+        let frame = w.frames.waiting().filter(|_| !w.ordered || w.owes());
+        (w.layer.clone(), w.window.clone(), frame, !w.ordered, w.together)
     })?;
-    if hidden && !first {
-        return Ok(());
-    }
+    let Some((target, size)) = frame else { return Ok(()) };
     view::size_layer(layer.id(), size.0, size.1);
-    let shown = gpu::show(target, layer.id(), together).map_err(|e| Error::Os(Errno::from_raw(-e)))?;
+    let shown = gpu::show(target, layer.id(), together);
+    if shown != Ok(false) {
+        let old = with(id, |w| w.frames.settled())?;
+        old.map(gpu::resource_destroy);
+    }
+    let shown = shown.map_err(|e| Error::Os(Errno::from_raw(-e)))?;
     with(id, |w| {
-        w.unseen = !shown;
-        w.shown = size;
+        w.ordered = true;
+        if shown {
+            w.shown = size;
+        }
     })?;
     if first {
         pool(|| {
             msg![window.id(), "makeKeyAndOrderFront:", NIL];
-            let app = msg![class!("NSApplication"), "sharedApplication"; Id];
-            msg![app, "activateIgnoringOtherApps:", true];
+            msg![view::application(), "activateIgnoringOtherApps:", true];
         });
+    }
+    if !shown {
+        run_link(id)?;
     }
     Ok(())
 }
-/// The window can be seen again.
-pub(super) fn seen(view: Id) {
-    if let Some((id, true)) = with_view(view, |w| (w.id, w.unseen)) {
-        let _ = show(id);
+/// The window can be seen again, or the screen has its next picture: show what waits for it.
+pub(super) fn catch_up(view: Id) {
+    let owes = with_view(view, |w| w.owes().then_some(w.id)).flatten();
+    if let Some(id) = owes.filter(|&id| show(id).is_err()) {
+        // The frame is lost with the device. The program draws it again, as for a new size.
+        let _ = with(id, |w| {
+            let (width, height) = w.size();
+            w.push(WindowEvent { width, height, ..event(kind::RESIZE_REQUESTED) });
+        });
     }
+}
+/// Have the view hear the ticks of its screen.
+fn run_link(id: u64) -> Result<(), Error> {
+    let (link, view) = with(id, |w| (w.link.clone(), w.view.clone()))?;
+    match link {
+        Some(link) => msg![link.id(), "setPaused:", false],
+        None => {
+            let link = pool(|| Own::share(view::link(view.id())));
+            with(id, |w| w.link = link)?;
+        }
+    }
+    Ok(())
 }
 
 pub fn commit_no_change(id: u64, meta: Option<&abi::Meta>) -> Result<u64, Error> {
@@ -445,14 +494,14 @@ pub fn resize(id: u64, width: u32, height: u32) -> Result<abi::Resize, Error> {
     if !side.contains(&width) || !side.contains(&height) {
         return Err(Errno::EINVAL.into());
     }
-    let (old, window, view, scale) = with(id, |w| (w.target, w.window.clone(), w.view.clone(), w.scale))?;
+    let (old, window, view, scale) = with(id, |w| (w.frames.target, w.window.clone(), w.view.clone(), w.scale))?;
     let new = target(width, height)?;
     let _ = gpu::carry_over(old, new);
-    gpu::resource_destroy(old);
-    with(id, |w| {
-        (w.target, w.width, w.height) = (new, width, height);
+    let free = with(id, |w| {
         w.push(WindowEvent { width, height, ..event(kind::RESIZED) });
+        w.frames.replace(new, (width, height))
     })?;
+    free.map(gpu::resource_destroy);
     pool(|| {
         if view::pixels(view.id(), scale) != (width, height) {
             msg![window.id(), "setContentSize:", Size { width: f64::from(width) / f64::from(scale), height: f64::from(height) / f64::from(scale) }];
@@ -470,7 +519,7 @@ pub fn read_events(id: u64, out: &mut [WindowEvent], block: bool, timeout_ns: u6
     let fresh = !block && with_app(|app| began.saturating_sub(app.last_turn) < 200_000).unwrap_or(false);
     let mut looked = fresh;
     loop {
-        let count = with(id, |w| w.read(out))?;
+        let count = with(id, |w| w.queue.read(out))?;
         if count > 0 || (looked && !block) {
             return Ok(count);
         }
@@ -508,7 +557,9 @@ pub(crate) fn forget_descriptor(fd: i32) {
 pub(crate) fn poll(fds: &mut [PollFd], timeout_ns: Option<u64>) -> Result<usize, Error> {
     let of = |fd: i32| with_app(|app| app.descriptors.iter().find(|(known, _)| *known == fd).map(|&(_, id)| id)).flatten();
     let windows: Vec<Option<u64>> = fds.iter().map(|fd| of(fd.fd)).collect();
-    if !turns::is_main_thread() || windows.iter().all(Option::is_none) {
+    // A program without a window is still one that the user, or the end of the session, can end.
+    let none_left = with_app(|app| app.windows.is_empty()).unwrap_or(false);
+    if !turns::is_main_thread() || (windows.iter().all(Option::is_none) && !none_left) {
         return io::poll_plain(fds, timeout_ns);
     }
     let until = timeout_ns.map_or(u64::MAX, |ns| now_ns().saturating_add(ns));
@@ -542,16 +593,10 @@ pub fn next_frame_ns(id: u64, last: u64) -> u64 {
     let now = now_ns();
     let found = with(id, |w| {
         w.frame_asked = now;
-        (w.link.clone(), w.view.clone(), w.tick, w.period)
+        (w.tick, w.period)
     });
-    let Ok((link, view, tick, period)) = found else { return last.saturating_add(STEADY) };
-    match link {
-        Some(link) => msg![link.id(), "setPaused:", false],
-        None => {
-            let link = pool(|| Own::share(view::link(view.id())));
-            let _ = with(id, |w| w.link = link);
-        }
-    }
+    let Ok((tick, period)) = found else { return last.saturating_add(STEADY) };
+    let _ = run_link(id);
     if tick == 0 || period == 0 || now.saturating_sub(tick) > 1_000_000_000 {
         return last.saturating_add(STEADY);
     }
@@ -578,9 +623,82 @@ pub fn set_caret(id: u64, caret: abi::Rect) -> Result<(), Error> {
 
 /// The program has no use for the key press of this number, which had Command held: the menus get it.
 pub fn leave(serial: u64) {
-    with_app(|app| {
-        app.passed_on = app.chord.take_if(|(number, _)| *number == serial).map(|(_, event)| event).or(app.passed_on.take());
+    let passes = with_app(|app| {
+        let event = app.chord.take_if(|(number, _)| *number == serial).map(|(_, event)| event);
+        event.map(|event| app.passed_on = Some(event)).is_some()
     });
+    if passes == Some(true) {
+        go_around();
+    }
+}
+
+/// The user, or the end of the session, wants the program to end: each of its windows is asked to close.
+/// What to answer AppKit at once.
+pub(super) fn ask_to_end() -> Answer {
+    with_app(|app| {
+        app.ending = Ending::Asked;
+        app.ask();
+    });
+    // Most programs close their windows now, and end.
+    if turns::on_appkit() {
+        turns::to_program();
+    }
+    let (answer, shows, window) = with_app(|app| {
+        let window = app.windows.first().map(|w| w.window.clone());
+        let answer = match app.ending {
+            _ if window.is_none() => Answer::Now,
+            // It was decided already.
+            Ending::No => Answer::No,
+            _ => Answer::Later,
+        };
+        if answer == Answer::Later {
+            app.ending = Ending::Waits;
+        }
+        (answer, app.windows.iter().any(|w| !w.minimized), window)
+    }).unwrap_or((Answer::Now, true, None));
+    // It may ask the user something, in a window that has to be seen for that.
+    if let Some(window) = window {
+        if !shows {
+            msg![window.id(), "deminiaturize:", NIL];
+        }
+        msg![view::application(), "activateIgnoringOtherApps:", true];
+    }
+    answer
+}
+/// Ask once more while AppKit waits for the answer. False when it does not.
+pub(super) fn ask_again() -> bool {
+    with_app(|app| {
+        let waits = app.ending == Ending::Waits;
+        if waits {
+            app.ask();
+        }
+        waits
+    }).unwrap_or(false)
+}
+impl App {
+    fn ask(&mut self) {
+        for w in &mut self.windows {
+            w.push(event(kind::CLOSE_REQUESTED));
+        }
+    }
+}
+/// AppKit's `NSApplicationTerminateReply`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Answer {
+    No,
+    Now,
+    Later,
+}
+/// Tell AppKit what came of the request to end, if it waits for that.
+fn decide(end: bool) {
+    let before = with_app(|app| core::mem::replace(&mut app.ending, Ending::No));
+    if before == Some(Ending::Waits) {
+        pool(|| msg![view::application(), "replyToApplicationShouldTerminate:", end]);
+    }
+}
+/// The program was asked to end, and goes on: the user decided so. The end of the session stops there.
+pub fn stay() {
+    decide(false);
 }
 
 /// Fill the screen with the window, or end that.

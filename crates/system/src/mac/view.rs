@@ -10,7 +10,7 @@ use std::sync::OnceLock;
 
 use super::keying::{Out, Typing, NOWHERE};
 use super::objc::{pool, string, text, to_array, ClassBuilder, Id, NsRange, Own, Point, Rect, Sel, Size, NIL};
-use super::window::{event, seen, with_app, with_view};
+use super::window::{ask_again, ask_to_end, catch_up, event, with_app, with_view, Answer};
 use super::{desktop, drag, keys, menu, turns};
 use crate::shared::more;
 use crate::window_abi::{button, cursor_shape, event_kind as kind, modifier, WindowEvent, EVENT_NUM_LOCK, EVENT_REPEAT};
@@ -101,7 +101,7 @@ pub(super) fn settle(view: Id) {
     let size = pixels(view, scale);
     let changed = with_view(view, |w| {
         let rescaled = core::mem::replace(&mut w.scale, scale) != scale;
-        let changed = rescaled || (w.width, w.height) != size;
+        let changed = rescaled || w.size() != size;
         if rescaled {
             w.push(WindowEvent { width: scale, ..event(more::kind::SCALE) });
         }
@@ -132,7 +132,7 @@ pub(super) fn settle(view: Id) {
 pub(super) fn link(view: Id) -> Id {
     let link = msg![view, "displayLinkWithTarget:selector:", view, sel!("tick:"); Id];
     let main = msg![class!("NSRunLoop"), "mainRunLoop"; Id];
-    msg![link, "addToRunLoop:forMode:", main, string("kCFRunLoopCommonModes")];
+    msg![link, "addToRunLoop:forMode:", main, super::runloop::common_modes()];
     link
 }
 
@@ -140,9 +140,10 @@ extern "C" fn tick(view: Id, _: Sel, link: Id) {
     let nanos = |seconds: f64| (seconds * 1e9) as u64;
     let (next, period) = (nanos(msg![link, "targetTimestamp"; f64]), nanos(msg![link, "duration"; f64]));
     let now = super::ui_clock::real_now_ns();
+    catch_up(view);
     let idle = with_view(view, |w| {
         (w.tick, w.period) = (next, period);
-        now.saturating_sub(w.frame_asked) > 250_000_000
+        now.saturating_sub(w.frame_asked) > 250_000_000 && !w.owes()
     });
     if idle != Some(false) {
         msg![link, "setPaused:", true];
@@ -441,8 +442,7 @@ extern "C" fn key_equivalent(view: Id, _: Sel, from: Id) -> bool {
 /// still: it has heard the key.
 pub(super) fn pass_on(event: &Own) {
     PASSED_ON.set(true);
-    let app = msg![class!("NSApplication"), "sharedApplication"; Id];
-    msg![msg![app, "mainMenu"; Id], "performKeyEquivalent:", event.id(); bool];
+    msg![msg![application(), "mainMenu"; Id], "performKeyEquivalent:", event.id(); bool];
     PASSED_ON.set(false);
 }
 pub(super) fn passed_on() -> bool {
@@ -602,14 +602,14 @@ extern "C" fn minimized(view: Id, _: Sel, _: Id) {
 }
 extern "C" fn deminimized(view: Id, _: Sel, _: Id) {
     with_view(view, |w| w.minimized = false);
-    seen(view);
+    catch_up(view);
 }
 extern "C" fn occlusion(view: Id, _: Sel, _: Id) {
     const VISIBLE: usize = 1 << 1;
     let shows = msg![msg![view, "window"; Id], "occlusionState"; usize] & VISIBLE != 0;
     with_view(view, |w| w.covered = !shows);
     if shows {
-        seen(view);
+        catch_up(view);
     }
 }
 extern "C" fn entered_full(view: Id, _: Sel, _: Id) {
@@ -624,30 +624,43 @@ extern "C" fn appearance(view: Id, _: Sel) {
 
 // ── Drags ────────────────────────────────────────────────────────────────────────────────────────
 
-/// What AppKit asks about a drag over the view: which operation a drop here would be.
+/// What AppKit asks about a drag over the view: which operation a drop here would be. None as long as
+/// the program has not said so of this very place.
 extern "C" fn drag_over(view: Id, _: Sel, info: Id) -> usize {
     let board = msg![info, "draggingPasteboard"; Id];
-    let Some(kind_name) = drag::kind(board) else { return 0 };
+    let (Some(kind_name), Some(window)) = (drag::kind(board), with_view(view, |w| w.id)) else { return 0 };
     let (x, y) = place(view, msg![info, "draggingLocation"; Point]);
     let held = keys::modifiers(msg![class!("NSEvent"), "modifierFlags"; usize]);
     let mut over = WindowEvent { x, y, modifiers: held, ..event(kind::DRAG_OVER) };
     over.set_text(&kind_name);
-    drag::hover(view, board);
+    drag::hover(window, (x, y), board);
     push(view, over);
     if turns::on_appkit() {
         turns::to_program();
     }
-    drag::answered()
+    // Until it has looked at this place, what it said of the last one stays on the label. A drop waits.
+    drag::answered(window, (x, y)).or_else(|| drag::answered_before(window)).unwrap_or(0)
 }
 extern "C" fn drag_left(view: Id, _: Sel, _: Id) {
-    drag::leave();
+    with_view(view, |w| w.id).map(drag::leave);
     push(view, event(kind::DRAG_LEAVE));
 }
-extern "C" fn drag_drop(view: Id, _: Sel, info: Id) -> bool {
-    if drag::answered() == 0 {
+extern "C" fn drag_drop(view: Id, this: Sel, info: Id) -> bool {
+    let Some(window) = with_view(view, |w| w.id) else { return false };
+    let (x, y) = place(view, msg![info, "draggingLocation"; Point]);
+    if drag::answered(window, (x, y)).is_none() {
+        drag_over(view, this, info);
+    }
+    // A program that waits for another of its windows comes to this one within the second that
+    // docs/breengel.md gives it.
+    let began = std::time::Instant::now();
+    while drag::answered(window, (x, y)).is_none() && turns::on_appkit() && began.elapsed().as_millis() < 1000 {
+        std::thread::sleep(std::time::Duration::from_millis(1));
+        turns::to_program();
+    }
+    if drag::answered(window, (x, y)).unwrap_or(0) == 0 {
         return false;
     }
-    let (x, y) = place(view, msg![info, "draggingLocation"; Point]);
     let held = keys::modifiers(msg![class!("NSEvent"), "modifierFlags"; usize]);
     push(view, WindowEvent { x, y, modifiers: held, ..event(kind::DRAG_DROP) });
     // The program reads the data now, while the other program still offers it.
@@ -661,7 +674,7 @@ extern "C" fn drag_operations(_: Id, _: Sel, _: Id, _: isize) -> usize {
     COPY_OR_MOVE
 }
 extern "C" fn drag_ended(view: Id, _: Sel, _: Id, _: Point, _: usize) {
-    drag::leave();
+    drag::end();
     push(view, event(kind::DRAG_ENDED));
 }
 
@@ -768,31 +781,50 @@ pub(super) fn take_input(view: Id) {
     msg![view, "registerForDraggedTypes:", drag::types()];
 }
 
-// ── The program's delegate ───────────────────────────────────────────────────────────────────────
+// ── The program ──────────────────────────────────────────────────────────────────────────────────
 
-extern "C" fn should_terminate(_: Id, _: Sel, app: Id) -> usize {
-    // Command Q reaches the program as a key, and it ends by itself when it is ready.
-    const CANCEL: usize = 0;
-    let view = menu::front(app);
-    if !view.is_null() {
-        menu::quit(view);
+/// AppKit asks the delegate once whether the program may end. A second request, while it waits for the
+/// answer, would end the program at once, and with it what the user has not saved: the program is asked
+/// again instead.
+extern "C" fn terminate(app: Id, this: Sel, from: Id) {
+    if !ask_again() {
+        super::objc::super_method(app, class!("NSApplication"), this, from);
     }
-    CANCEL
+}
+pub(super) fn application() -> Id {
+    static CLASS: OnceLock<usize> = OnceLock::new();
+    let class = *CLASS.get_or_init(|| {
+        let class = ClassBuilder::new(c"BreenGLApplication", class!("NSApplication"));
+        methods![class; "terminate:" c"v@:@" terminate;].register() as usize
+    });
+    msg![class as Id, "sharedApplication"; Id]
+}
+
+/// Command Q reaches the program as a key first; the menu's item, the Dock, and the end of the session
+/// come here.
+extern "C" fn should_terminate(_: Id, _: Sel, _: Id) -> usize {
+    match ask_to_end() {
+        Answer::No => 0,
+        Answer::Now => 1,
+        Answer::Later => 2,
+    }
 }
 extern "C" fn open_urls(_: Id, _: Sel, _: Id, urls: Id) {
     for url in super::objc::array(urls) {
         let path = text(msg![url, "path"; Id]);
         let mut rest = path.as_str();
+        let mut parts = Vec::new();
         while !rest.is_empty() {
             let mut part = event(more::kind::OPEN);
             part.set_text(rest);
             rest = &rest[part.text_len as usize..];
             part.flags = (!rest.is_empty()).into();
-            with_app(|app| match app.windows.first_mut() {
-                Some(w) => w.push(part),
-                None => app.files.push(part),
-            });
+            parts.push(part);
         }
+        with_app(|app| match app.windows.first_mut() {
+            Some(w) => w.push_all(parts),
+            None => app.files.extend(parts),
+        });
     }
 }
 extern "C" fn reopen(_: Id, _: Sel, _: Id, _: bool) -> bool {

@@ -1,7 +1,7 @@
 //! The menu bar: what every Mac program has there. An item does what its keys do, so that a program
 //! hears of both in the same way, as a key.
 
-use super::objc::{string, ClassBuilder, Id, Sel, NIL};
+use super::objc::{string, ClassBuilder, Id, Sel};
 use super::view::{choose, methods};
 use crate::window_abi::modifier::{SHIFT, SUPER};
 
@@ -79,18 +79,6 @@ fn item(menu: Id, title: &str, action: Sel, key: &str, held: usize) -> Id {
 }
 fn line(menu: Id) {
     msg![menu, "addItem:", msg![class!("NSMenuItem"), "separatorItem"; Id]];
-}
-
-/// The view of the window in front.
-pub(super) fn front(app: Id) -> Id {
-    let window = msg![app, "keyWindow"; Id];
-    let window = if window.is_null() { msg![app, "mainWindow"; Id] } else { window };
-    let view = msg![window, "contentView"; Id];
-    let ours = !view.is_null() && msg![view, "isKindOfClass:", super::view::class(); bool];
-    if ours { view } else { NIL }
-}
-pub(super) fn quit(view: Id) {
-    choose(view, 'q', 16, SUPER);
 }
 
 extern "C" fn undo(view: Id, _: Sel, _: Id) {

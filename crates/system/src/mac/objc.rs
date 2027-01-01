@@ -16,6 +16,7 @@ pub const NIL: Id = core::ptr::null_mut();
 #[link(name = "objc")]
 unsafe extern "C" {
     pub fn objc_msgSend();
+    fn objc_msgSendSuper();
     fn objc_getClass(name: *const c_char) -> Id;
     fn sel_registerName(name: *const c_char) -> Sel;
     fn objc_allocateClassPair(superclass: Id, name: *const c_char, extra: usize) -> Id;
@@ -33,7 +34,7 @@ unsafe extern "C" {
 /// takes for one, is an error and never half of an `NSUInteger`.
 pub trait Arg: Copy {}
 macro_rules! args { ($($t:ty),*) => { $(impl Arg for $t {})* } }
-args!(bool, u8, u16, u32, u64, usize, isize, f32, f64, Point, Size, Rect, NsRange, MtlOrigin, MtlSize, MtlClearColor);
+args!(bool, u8, i16, u16, u32, u64, usize, isize, f32, f64, Point, Size, Rect, NsRange, MtlOrigin, MtlSize, MtlClearColor);
 impl<T> Arg for *mut T {}
 impl<T> Arg for *const T {}
 pub fn arg<T: Arg>(value: T) -> T {
@@ -94,6 +95,22 @@ pub fn class(cache: &AtomicPtr<c_void>, name: &'static str) -> Id {
     assert!(!found.is_null(), "no class {name}");
     cache.store(found.cast(), Ordering::Relaxed);
     found
+}
+
+/// Call the method that `superclass` has where a class of ours has another: one that takes an object
+/// and returns nothing.
+pub fn super_method(object: Id, superclass: Id, selector: Sel, argument: Id) {
+    #[repr(C)]
+    struct Super {
+        receiver: Id,
+        class: Id,
+    }
+    let to = Super { receiver: object, class: superclass };
+    // SAFETY: the type of the method, after the two words that `objc_msgSendSuper` takes first.
+    unsafe {
+        let send: unsafe extern "C" fn(*const Super, Sel, Id) = core::mem::transmute(objc_msgSendSuper as unsafe extern "C" fn());
+        send(&to, selector, argument);
+    }
 }
 
 /// A reference that is counted: one is given up when this value goes.

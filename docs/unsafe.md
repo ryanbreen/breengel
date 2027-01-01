@@ -9,6 +9,7 @@ code is safe, and nothing here has been proved or checked by a tool.
 | Where | What is unsafe | What it takes for granted |
 | --- | --- | --- |
 | `mac/objc.rs`, `msg!` | sending a message with the types written at the call | Apple's headers have the method with these types. A wrong type would be undefined behavior, and the compiler cannot see it |
+| `mac/objc.rs`, `super_method` | calling AppKit's own method from the one class here that has another in its place | the method takes one object and returns nothing |
 | `mac/objc.rs`, `Own` | keeping and letting go of an object | a method whose name begins with `new`, `alloc`, or `copy` gives a reference away, and no other method does |
 | `mac/objc.rs`, `pool` | a pool of objects on the current stack | no pool stays open while the thread changes stacks. `turns` says so at its top |
 | `mac/gpu.rs` | memory that the device shares | it is written only under the device's lock, and never while a submission that reads it is under way. `upload` takes new memory where that could be |

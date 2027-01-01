@@ -7,6 +7,7 @@ type Ref = *mut c_void;
 #[link(name = "CoreFoundation", kind = "framework")]
 unsafe extern "C" {
     static kCFRunLoopCommonModes: Ref;
+    static kCFRunLoopDefaultMode: Ref;
     fn CFRunLoopGetMain() -> Ref;
     fn CFRunLoopObserverCreate(allocator: Ref, activities: usize, repeats: u8, order: isize, call: extern "C" fn(Ref, usize, Ref), context: Ref) -> Ref;
     fn CFRunLoopAddObserver(run_loop: Ref, observer: Ref, mode: Ref);
@@ -20,6 +21,17 @@ unsafe extern "C" {
     fn CFFileDescriptorEnableCallBacks(descriptor: Ref, kinds: usize);
     fn CFFileDescriptorInvalidate(descriptor: Ref);
     fn CFRelease(object: Ref);
+}
+
+/// The names of the loop's modes, for AppKit. A name with the same letters is not enough: a display link
+/// that gets one never ticks.
+pub fn default_mode() -> super::objc::Id {
+    // SAFETY: a constant of the framework.
+    unsafe { kCFRunLoopDefaultMode.cast() }
+}
+pub fn common_modes() -> super::objc::Id {
+    // SAFETY: as above.
+    unsafe { kCFRunLoopCommonModes.cast() }
 }
 
 const NONE: Ref = core::ptr::null_mut();

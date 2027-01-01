@@ -57,7 +57,7 @@ pub(super) fn now_on(width: u32, height: u32, scale: u32) {
 /// Whether the user chose dark windows.
 pub fn dark() -> bool {
     pool(|| {
-        let app = msg![class!("NSApplication"), "sharedApplication"; Id];
+        let app = super::view::application();
         let names = to_array(&[string("NSAppearanceNameAqua"), string("NSAppearanceNameDarkAqua")]);
         let best = msg![msg![app, "effectiveAppearance"; Id], "bestMatchFromAppearancesWithNames:", names; Id];
         text(best) == "NSAppearanceNameDarkAqua"
@@ -71,7 +71,7 @@ pub fn keep_dark(dark: bool) {
         return;
     }
     pool(|| {
-        let app = msg![class!("NSApplication"), "sharedApplication"; Id];
+        let app = super::view::application();
         let name = string(if dark { "NSAppearanceNameDarkAqua" } else { "NSAppearanceNameAqua" });
         msg![app, "setAppearance:", msg![class!("NSAppearance"), "appearanceNamed:", name; Id]];
     });
