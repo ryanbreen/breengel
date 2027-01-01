@@ -10,3 +10,7 @@ libpixcheck = { path = "../libpixcheck" }
 
 [dev-dependencies]
 libimg-encode = { path = "../libimg-encode" }
+
+[lints.rust]
+# The image checks find their files where Breenix has them too.
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(target_os, values("breenix"))'] }

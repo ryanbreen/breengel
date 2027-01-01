@@ -324,7 +324,7 @@ fn places_have_room_for_their_whole_names_or_only_their_icons() {
 }
 
 /// Files calls `forget_click` when a press becomes a drag: dropping an item back where it was
-/// and clicking it did open it (review of #4457).
+/// and clicking it did open it.
 #[test]
 fn a_press_that_became_a_drag_is_not_half_of_a_double_click() {
     use libbui::widget::Widget;

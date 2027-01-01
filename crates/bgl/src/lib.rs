@@ -25,7 +25,7 @@ impl Fence {
     /// Wait for the submission, through any signals. -ESTALE says that its context is gone
     /// with it: the watchdog gave the context up, or the device was reset.
     pub fn wait(self, timeout_ns: u64) -> Result<(), i64> {
-        // A suspended terminal's PRESENT sends no work and returns fence 0 (#2296).
+        // A suspended terminal's PRESENT sends no work and returns fence 0.
         if self.handle == 0 { return Ok(()); }
         let now = || breengel_system::time::now_monotonic().map_or(0, |t| t.as_nanos() as u64);
         let until = if timeout_ns == u64::MAX { u64::MAX } else { now().saturating_add(timeout_ns) };

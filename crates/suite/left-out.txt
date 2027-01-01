@@ -1,0 +1,178 @@
+raster/cpu-render-planted: it checks Breenix's record of every upload in the kernel's suite mode
+text/fontwatch-idle: it needs Breenix's stepped clock for a window and the picture that its window manager took
+windows/create: Breenix's kernel keeps the windows, and its calls are what is checked
+windows/create-zeroed: Breenix's kernel keeps the windows, and its calls are what is checked
+windows/register-listed: Breenix's kernel keeps the windows, and its calls are what is checked
+windows/title-limit: Breenix's kernel keeps the windows, and its calls are what is checked
+windows/title-utf8: Breenix's kernel keeps the windows, and its calls are what is checked
+windows/title-change: Breenix's kernel keeps the windows, and its calls are what is checked
+windows/size-zero: Breenix's kernel keeps the windows, and its calls are what is checked
+windows/size-too-big: Breenix's kernel keeps the windows, and its calls are what is checked
+windows/limit: Breenix's kernel keeps the windows, and its calls are what is checked
+windows/multi-window: Breenix's kernel keeps the windows, and its calls are what is checked
+windows/destroy: Breenix's kernel keeps the windows, and its calls are what is checked
+windows/drop-destroys: Breenix's kernel keeps the windows, and its calls are what is checked
+windows/stale-id: Breenix's kernel keeps the windows, and its calls are what is checked
+windows/register-unwinds: Breenix's kernel keeps the windows, and its calls are what is checked
+windows/exit-cleanup: Breenix's kernel keeps the windows, and its calls are what is checked
+windows/exec-cleanup: Breenix's kernel keeps the windows, and its calls are what is checked
+windows/fork-no-mapping: Breenix's kernel keeps the windows, and its calls are what is checked
+windows/fork-no-authority: Breenix's kernel keeps the windows, and its calls are what is checked
+windows/commit-swaps: Breenix's kernel keeps the windows, and its calls are what is checked
+windows/acquire-replays-damage: Breenix's kernel keeps the windows, and its calls are what is checked
+windows/acquire-full-copy: Breenix's kernel keeps the windows, and its calls are what is checked
+windows/stale-base-commit: Breenix's kernel keeps the windows, and its calls are what is checked
+windows/commit-immutable: Breenix's kernel keeps the windows, and its calls are what is checked
+windows/commit-busy: Breenix's kernel keeps the windows, and its calls are what is checked
+windows/thread-commit: Breenix's kernel keeps the windows, and its calls are what is checked
+windows/release-order: Breenix's kernel keeps the windows, and its calls are what is checked
+windows/acquire-timeout: Breenix's kernel keeps the windows, and its calls are what is checked
+windows/resize: Breenix's kernel keeps the windows, and its calls are what is checked
+windows/resize-error: Breenix's kernel keeps the windows, and its calls are what is checked
+windows/resize-rlimit: Breenix's kernel keeps the windows, and its calls are what is checked
+windows/resize-rollback: Breenix's kernel keeps the windows, and its calls are what is checked
+windows/rlimit-accounting: Breenix's kernel keeps the windows, and its calls are what is checked
+windows/capture-across-destroy: Breenix's kernel keeps the windows, and its calls are what is checked
+windows/two-buffer-capture-load: Breenix's kernel keeps the windows, and its calls are what is checked
+windows/remnant-on-death: Breenix's kernel keeps the windows, and its calls are what is checked
+windows/churn: Breenix's kernel keeps the windows, and its calls are what is checked
+windows/distinct-content: Breenix's kernel keeps the windows, and its calls are what is checked
+windows/raw-client: Breenix's kernel keeps the windows, and its calls are what is checked
+windows/every-target: Breenix's kernel keeps the windows, and its calls are what is checked
+windows/commit-waits-render: Breenix's kernel keeps the windows, and its calls are what is checked
+windows/lost-frame: Breenix's kernel keeps the windows, and its calls are what is checked
+isolation/list-by-user: it is about what Breenix's kernel lets one process do to another's windows
+isolation/other-register: it is about what Breenix's kernel lets one process do to another's windows
+isolation/other-commit: it is about what Breenix's kernel lets one process do to another's windows
+isolation/other-position: it is about what Breenix's kernel lets one process do to another's windows
+isolation/other-inject: it is about what Breenix's kernel lets one process do to another's windows
+isolation/other-read: it is about what Breenix's kernel lets one process do to another's windows
+isolation/other-map: it is about what Breenix's kernel lets one process do to another's windows
+isolation/other-resize: it is about what Breenix's kernel lets one process do to another's windows
+isolation/other-destroy: it is about what Breenix's kernel lets one process do to another's windows
+isolation/other-tree: it is about what Breenix's kernel lets one process do to another's windows
+isolation/texture-map: it is about what Breenix's kernel lets one process do to another's windows
+isolation/composite-denied: it is about what Breenix's kernel lets one process do to another's windows
+isolation/claim-unprivileged: it is about what Breenix's kernel lets one process do to another's windows
+isolation/claim-twice: it is about what Breenix's kernel lets one process do to another's windows
+isolation/claim-after-death: it is about what Breenix's kernel lets one process do to another's windows
+isolation/compositor-authorized: it is about what Breenix's kernel lets one process do to another's windows
+isolation/pid-reuse: it is about what Breenix's kernel lets one process do to another's windows
+isolation/efault-create: it is about what Breenix's kernel lets one process do to another's windows
+isolation/efault-register: it is about what Breenix's kernel lets one process do to another's windows
+isolation/efault-list: it is about what Breenix's kernel lets one process do to another's windows
+isolation/efault-capture: it is about what Breenix's kernel lets one process do to another's windows
+isolation/efault-events: it is about what Breenix's kernel lets one process do to another's windows
+isolation/efault-inject: it is about what Breenix's kernel lets one process do to another's windows
+isolation/efault-composite: it is about what Breenix's kernel lets one process do to another's windows
+isolation/efault-mouse: it is about what Breenix's kernel lets one process do to another's windows
+isolation/efault-commit: it is about what Breenix's kernel lets one process do to another's windows
+isolation/efault-readback: it is about what Breenix's kernel lets one process do to another's windows
+isolation/efault-claim: it is about what Breenix's kernel lets one process do to another's windows
+isolation/efault-cross-page: it is about what Breenix's kernel lets one process do to another's windows
+isolation/efault-overflow: it is about what Breenix's kernel lets one process do to another's windows
+isolation/efault-readonly: it is about what Breenix's kernel lets one process do to another's windows
+isolation/cow-output: it is about what Breenix's kernel lets one process do to another's windows
+isolation/destroy-during-commit: it is about what Breenix's kernel lets one process do to another's windows
+isolation/test-hooks-absent: it is about what Breenix's kernel lets one process do to another's windows
+isolation/retired-ops: it is about what Breenix's kernel lets one process do to another's windows
+isolation/unknown-op: it is about what Breenix's kernel lets one process do to another's windows
+isolation/killable: it is about what Breenix's kernel lets one process do to another's windows
+isolation/quiet-errors: it is about what Breenix's kernel lets one process do to another's windows
+isolation/controls-latched: it is about what Breenix's kernel lets one process do to another's windows
+isolation/seat-unowned-refused: it is about what Breenix's kernel lets one process do to another's windows
+isolation/seat-owner-admitted: it is about what Breenix's kernel lets one process do to another's windows
+isolation/seat-assign-revokes: it is about what Breenix's kernel lets one process do to another's windows
+isolation/seat-assign-unmaps: it is about what Breenix's kernel lets one process do to another's windows
+isolation/seat-assign-root-only: it is about what Breenix's kernel lets one process do to another's windows
+isolation/window-owner-uid: it is about what Breenix's kernel lets one process do to another's windows
+composition/compose-position: Breenix's window manager puts the windows together
+composition/compose-overlap: Breenix's window manager puts the windows together
+composition/compose-offscreen: Breenix's window manager puts the windows together
+composition/compose-fullscreen: Breenix's window manager puts the windows together
+composition/compose-many: Breenix's window manager puts the windows together
+composition/generation: Breenix's window manager puts the windows together
+composition/no-compositor: Breenix's window manager puts the windows together
+composition/compositor-dies: Breenix's window manager puts the windows together
+composition/eintr: Breenix's window manager puts the windows together
+composition/damage-metadata: Breenix's window manager puts the windows together
+composition/damage-work: Breenix's window manager puts the windows together
+composition/damage-screen: Breenix's window manager puts the windows together
+composition/composite-record: Breenix's window manager puts the windows together
+composition/backend-error: Breenix's window manager puts the windows together
+composition/inflight-bound: Breenix's window manager puts the windows together
+composition/no-change-commit: Breenix's window manager puts the windows together
+composition/cursor-hidden: Breenix's window manager puts the windows together
+composition/cursor-no-trail: Breenix's window manager puts the windows together
+composition/cursor-shape: Breenix's window manager puts the windows together
+composition/cursor-stationary-repaint: Breenix's window manager puts the windows together
+composition/irq-bound: Breenix's window manager puts the windows together
+composition/present-rate: Breenix's window manager puts the windows together
+composition/takeover-giveback: Breenix's window manager puts the windows together
+composition/ownership-stack: Breenix's window manager puts the windows together
+composition/gpu-composite: Breenix's window manager puts the windows together
+composition/scale-2: Breenix's window manager puts the windows together
+composition/target-lifetime: Breenix's window manager puts the windows together
+composition/fbinfo-geometry: Breenix's window manager puts the windows together
+events/key-press-release: Breenix's window manager sends the events
+events/key-text: Breenix's window manager sends the events
+events/key-modifiers: Breenix's window manager sends the events
+events/key-repeat: Breenix's window manager sends the events
+events/text-event: Breenix's window manager sends the events
+events/mouse-move: Breenix's window manager sends the events
+events/mouse-buttons: Breenix's window manager sends the events
+events/scroll: Breenix's window manager sends the events
+events/focus: Breenix's window manager sends the events
+events/close-requested: Breenix's window manager sends the events
+events/resized: Breenix's window manager sends the events
+events/resize-failed: Breenix's window manager sends the events
+events/resize-request: Breenix's window manager sends the events
+events/font-changed: Breenix's window manager sends the events
+events/compositor-changed: Breenix's window manager sends the events
+events/unknown-type: Breenix's window manager sends the events
+events/order: Breenix's window manager sends the events
+events/serial: Breenix's window manager sends the events
+events/processed-serial: Breenix's window manager sends the events
+events/processed-not-polled: Breenix's window manager sends the events
+events/processed-at-acquire: Breenix's window manager sends the events
+events/no-change-after-redraw: Breenix's window manager sends the events
+events/processed-ack: Breenix's window manager sends the events
+events/overflow: Breenix's window manager sends the events
+events/wait-timeout: Breenix's window manager sends the events
+events/wait-eintr: Breenix's window manager sends the events
+events/wait-targeted: Breenix's window manager sends the events
+events/pollable: Breenix's window manager sends the events
+events/per-window: Breenix's window manager sends the events
+events/after-destroy: Breenix's window manager sends the events
+events/abi-layout: Breenix's window manager sends the events
+events/no-overloaded-fields: Breenix's window manager sends the events
+events/malformed-write: Breenix's window manager sends the events
+scanout/mode-set: it reads back what Breenix's display driver shows
+scanout/device-path: it reads back what Breenix's display driver shows
+scanout/changing-scene: it reads back what Breenix's display driver shows
+scanout/full-destination: it reads back what Breenix's display driver shows
+scanout/binding: it reads back what Breenix's display driver shows
+scanout/completion: it reads back what Breenix's display driver shows
+scanout/atomic-record: it reads back what Breenix's display driver shows
+scanout/window-commits: it reads back what Breenix's display driver shows
+scanout/format-canonical: it reads back what Breenix's display driver shows
+scanout/root-only: it reads back what Breenix's display driver shows
+scanout/fault-skipped-transfer: it reads back what Breenix's display driver shows
+scanout/fault-wrong-resource: it reads back what Breenix's display driver shows
+scanout/fault-stale-fence: it reads back what Breenix's display driver shows
+scanout/fault-outside-damage: it reads back what Breenix's display driver shows
+scanout/boundary-stated: it reads back what Breenix's display driver shows
+scanout/present-flip: it reads back what Breenix's display driver shows
+scanout/hidpi-mode: it reads back what Breenix's display driver shows
+panel/tile-thumbnail: the pictures come from windows of the run's own process
+panel/spotlight-picture: the pictures come from windows of the run's own process
+panel/judged-frame-shown: it is about the process that runs Breenix's suites and its screen
+panel/serial-agreement: it is about the process that runs Breenix's suites and its screen
+panel/quiet-window: it is about the process that runs Breenix's suites and its screen
+panel/boot-ribbon: it is about the process that runs Breenix's suites and its screen
+panel/boundary-notice: it is about the process that runs Breenix's suites and its screen
+panel/handoff: it is about the process that runs Breenix's suites and its screen
+panel/between-cases: it is about the process that runs Breenix's suites and its screen
+panel/cursor-restore: it is about the process that runs Breenix's suites and its screen
+panel/cursor-trail-detected: it is about the process that runs Breenix's suites and its screen
+panel/kernel-screens: it is about the process that runs Breenix's suites and its screen

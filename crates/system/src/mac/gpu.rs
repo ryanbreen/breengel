@@ -158,6 +158,33 @@ struct Gpu {
     fences: u64,
     done: u64,
     ops: Vec<Op>,
+    work: Counters,
+}
+
+/// The work that this process has given the device since it began, and what it holds of it now.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Counters {
+    pub submissions: u64,
+    pub draws: u64,
+    pub instances: u64,
+    /// Pixels written, after clipping.
+    pub fragment_area: u64,
+    pub work_estimate: u64,
+    /// Bytes uploaded as pictures, and as fixed tables of the library.
+    pub uploads_image: u64,
+    pub uploads_fixture: u64,
+    pub resources: u64,
+    pub resource_bytes: u64,
+}
+
+/// What the process has asked of the device so far.
+pub fn counters() -> Counters {
+    let gpu = gpu();
+    let resource_bytes = gpu.resources.values().map(|resource| match resource {
+        Resource::Image(image) => u64::from(image.width) * u64::from(image.height) * u64::from(format::bytes(image.format)),
+        Resource::Buffer(buffer) => buffer.size,
+    });
+    Counters { resources: gpu.resources.len() as u64, resource_bytes: resource_bytes.sum(), ..gpu.work }
 }
 
 static GPU: Mutex<Option<Gpu>> = Mutex::new(None);
@@ -185,6 +212,7 @@ fn gpu() -> Lock {
         fences: 0,
         done: 0,
         ops: Vec::new(),
+        work: Counters::default(),
     });
     Lock(held)
 }
@@ -525,7 +553,15 @@ impl Gpu {
         let walked = abi::stream::walk(words, &Names(&self.resources), Blending::InOrder, &mut writer);
         let out_of_memory = writer.failed;
         let estimate = match walked {
-            Ok(plan) if !out_of_memory => plan.estimate,
+            Ok(plan) if !out_of_memory => {
+                let work = &mut self.work;
+                work.submissions += 1;
+                work.draws += plan.draws;
+                work.instances += plan.instances;
+                work.fragment_area += plan.area;
+                work.work_estimate += plan.estimate;
+                plan.estimate
+            }
             walked => {
                 writer.rewind(before);
                 self.ops = ops;
@@ -821,8 +857,14 @@ pub fn resource_destroy(handle: u64) -> i64 {
 /// Write `rect` (`x, y, width, height`) of a texture from rows of `pixels` that are `stride` bytes
 /// apart, or the bytes from `x` to `x + width` of a buffer. Draws submitted before still see the old
 /// content.
-pub fn upload(context: u64, resource: u64, rect: [u32; 4], pixels: &[u8], stride: u32, source: u32, _purpose: u32) -> (i64, Upload) {
-    let result = pool(|| gpu().upload(context, resource, rect, pixels, stride as usize, source));
+pub fn upload(context: u64, resource: u64, rect: [u32; 4], pixels: &[u8], stride: u32, source: u32, purpose: u32) -> (i64, Upload) {
+    let result = pool(|| {
+        let mut gpu = gpu();
+        gpu.upload(context, resource, rect, pixels, stride as usize, source)?;
+        let bytes = u64::from(rect[2]) * u64::from(rect[3]) * u64::from(abi::upload_source::bytes(source));
+        if purpose == abi::purpose::FIXTURE { gpu.work.uploads_fixture += bytes } else { gpu.work.uploads_image += bytes }
+        Ok(())
+    });
     (result.err().unwrap_or(0), Upload)
 }
 
@@ -945,8 +987,9 @@ fn finished(commands: Id, timeout_ns: u64) -> bool {
     }
 }
 
-/// Copy `rect` (`x, y, width, height`) of a target into rows of `pixels` that are `stride` bytes apart,
-/// once all that was submitted before is drawn.
+/// Copy `rect` (`x, y, width, height`) of a target or texture into rows of `pixels` that are `stride` bytes
+/// apart, once all that was submitted before is drawn. Colors are in the order B, G, R, A, whatever the
+/// order in the device.
 pub fn readback(target: u64, rect: [u32; 4], pixels: &mut [u8], stride: u32, _record: &mut [u8; abi::record::SIZE]) -> i64 {
     pool(|| gpu().readback(target, rect, pixels, stride as usize)).err().unwrap_or(0)
 }
@@ -954,7 +997,8 @@ pub fn readback(target: u64, rect: [u32; 4], pixels: &mut [u8], stride: u32, _re
 impl Gpu {
     fn readback(&mut self, target: u64, [x, y, w, h]: [u32; 4], pixels: &mut [u8], stride: usize) -> Result<(), i64> {
         let image = self.image(target)?;
-        let wide = w as usize * format::bytes(image.format) as usize;
+        let format = image.format;
+        let wide = w as usize * format::bytes(format) as usize;
         let inside = w > 0 && h > 0 && u64::from(x) + u64::from(w) <= image.width.into() && u64::from(y) + u64::from(h) <= image.height.into();
         if !inside || stride < wide || pixels.len() < stride * (h as usize - 1) + wide {
             return Err(-EINVAL);
@@ -979,6 +1023,9 @@ impl Gpu {
         let read = unsafe { core::slice::from_raw_parts(bytes, wide * h as usize) };
         for (to, from) in pixels.chunks_mut(stride).zip(read.chunks_exact(wide)) {
             to[..wide].copy_from_slice(from);
+            if format == format::R8G8B8A8 {
+                to[..wide].chunks_exact_mut(4).for_each(|pixel| pixel.swap(0, 2));
+            }
         }
         Ok(())
     }

@@ -233,6 +233,9 @@ impl FrameBuf {
     pub fn memory(&self) -> &[u8] {
         &self.memory
     }
+    pub fn memory_mut(&mut self) -> &mut [u8] {
+        &mut self.memory
+    }
 
     pub fn format(&self) -> Format {
         self.geom.format

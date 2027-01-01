@@ -7,6 +7,7 @@
 mod basic;
 pub mod input;
 mod shared {
+    pub mod counting;
     pub mod memory;
     pub mod more;
     pub mod slot;
@@ -23,4 +24,4 @@ compile_error!("This crate is macOS's. Breenix has breenix/system, and docs/back
 
 pub use basic::{errno, error, io, process, time, types};
 pub use host::{clipboard, desktop, drag, folders, fonts, gpu, image, local_time, ui_clock, window};
-pub use shared::{memory, slot, tree_page};
+pub use shared::{counting, memory, slot, tree_page};

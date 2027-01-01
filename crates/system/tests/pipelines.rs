@@ -219,7 +219,7 @@ fn the_device_draws_what_the_catalog_says() {
             encode::draw(&mut words, p::SOLID, word, &[[x, y, x + 1, y + 1]]);
         }
         assert_eq!(gpu::submit(context, &words).0, 0);
-        let mut picture = |one: bool, random: &mut Random| {
+        let picture = |one: bool, random: &mut Random| {
             let (width, height) = (40u32, 30u32);
             let bytes = random.bytes((width * height) as usize * if one { 1 } else { 4 });
             let texture = gpu::texture_create(if one { format::R8 } else { format::B8G8R8A8 }, width, height).unwrap();

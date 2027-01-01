@@ -28,6 +28,25 @@ name = "breengel-stream"
 version = "0.1.0"
 
 [[package]]
+name = "breengel-suite"
+version = "0.1.0"
+dependencies = [
+ "bgl",
+ "breengel-system",
+ "console-font",
+ "libbui",
+ "libfont",
+ "libgfx",
+ "libgfx-pixel",
+ "libgfx-ref",
+ "libicon",
+ "libimg",
+ "libimg-encode",
+ "libjson",
+ "libpixcheck",
+]
+
+[[package]]
 name = "breengel-system"
 version = "0.1.0"
 dependencies = [
