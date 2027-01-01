@@ -78,6 +78,12 @@ pub mod error {
     pub enum Error {
         Os(Errno),
     }
+    impl Error {
+        /// The result of a call that answers with a number, or with an errno made negative.
+        pub fn from_syscall(result: i64) -> Result<u64, Self> {
+            u64::try_from(result).map_err(|_| Errno::from_raw(-result).into())
+        }
+    }
     impl From<Errno> for Error {
         fn from(e: Errno) -> Self {
             Error::Os(e)
@@ -128,6 +134,13 @@ pub mod types {
         pub fn fd(&self) -> Fd {
             use std::os::fd::AsRawFd;
             Fd(self.0.as_raw_fd() as u64)
+        }
+        /// Give the descriptor up to the caller, still open.
+        pub fn into_raw(self) -> Fd {
+            use std::os::fd::IntoRawFd;
+            let this = core::mem::ManuallyDrop::new(self);
+            // SAFETY: the only copy that is used from now on: `this` is never dropped.
+            Fd(unsafe { core::ptr::read(&this.0) }.into_raw_fd() as u64)
         }
     }
     impl From<std::os::fd::OwnedFd> for OwnedFd {

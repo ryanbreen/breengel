@@ -63,3 +63,16 @@ pub fn dark() -> bool {
         text(best) == "NSAppearanceNameDarkAqua"
     })
 }
+
+/// Have the frames of this program's windows dark, or light, whatever the user chose: for a program
+/// that has one look. It is called on the main thread.
+pub fn keep_dark(dark: bool) {
+    if !super::turns::is_main_thread() {
+        return;
+    }
+    pool(|| {
+        let app = msg![class!("NSApplication"), "sharedApplication"; Id];
+        let name = string(if dark { "NSAppearanceNameDarkAqua" } else { "NSAppearanceNameAqua" });
+        msg![app, "setAppearance:", msg![class!("NSAppearance"), "appearanceNamed:", name; Id]];
+    });
+}

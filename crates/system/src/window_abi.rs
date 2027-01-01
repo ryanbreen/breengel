@@ -173,7 +173,9 @@ pub struct WindowEvent {
     pub lost: u32,
     /// A press's count: 2 for the second of a double click.
     pub clicks: u32,
-    pub text: [u8; limits::EVENT_TEXT],
+    /// `limits::EVENT_TEXT` bytes. The number stands here itself: with the name, a compiler of 2025 stops
+    /// at a closure that holds an event.
+    pub text: [u8; 240],
 }
 impl Plain for WindowEvent {
     const ZERO: Self = Self {

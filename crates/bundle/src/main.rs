@@ -1,7 +1,7 @@
 //! Build a BreenGL program, and make a Mac application of it that opens by a double click.
 //!
-//! `breengel-bundle PACKAGE [--name NAME] [--id ID] [--icon PNG] [--opens] [--to FOLDER]`, in the
-//! folder of the package's workspace. The icon is a square PNG of 128, 256, 512, or 1024 pixels. With
+//! `breengel-bundle PACKAGE [--name NAME] [--id ID] [--icon PNG] [--fonts FOLDER] [--opens] [--to FOLDER]`, in the
+//! folder of the package's workspace. The fonts of BreenGL go with it, and those of `--fonts`. The icon is a square PNG of 128, 256, 512, or 1024 pixels. With
 //! `--opens` files can be dropped on the program's Dock icon. The signature is local: another Mac asks
 //! before it opens the program.
 
@@ -13,13 +13,14 @@ type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 fn main() -> Result<()> {
     let mut arguments = env::args().skip(1);
-    let (mut package, mut name, mut id, mut icon, mut opens, mut to) = (None, None, None, None, false, PathBuf::from("target/apps"));
+    let (mut package, mut name, mut id, mut icon, mut fonts, mut opens, mut to) = (None, None, None, None, None, false, PathBuf::from("target/apps"));
     while let Some(argument) = arguments.next() {
         let mut value = || arguments.next().ok_or(format!("{argument} needs a value"));
         match argument.as_str() {
             "--name" => name = Some(value()?),
             "--id" => id = Some(value()?),
             "--icon" => icon = Some(value()?),
+            "--fonts" => fonts = Some(value()?),
             "--to" => to = value()?.into(),
             "--opens" => opens = true,
             _ if argument.starts_with('-') || package.is_some() => return Err(format!("unknown argument {argument}").into()),
@@ -41,6 +42,9 @@ fn main() -> Result<()> {
     fs::copy(target.join("release").join(&package), programs.join(&package))?;
     run(Command::new("strip").arg(programs.join(&package)))?;
     copy_folder(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fonts"), &resources.join("fonts"))?;
+    if let Some(fonts) = fonts {
+        copy_folder(Path::new(&fonts), &resources.join("fonts"))?;
+    }
     if let Some(icon) = &icon {
         fs::write(resources.join("icon.icns"), icns(&fs::read(icon)?)?)?;
     }

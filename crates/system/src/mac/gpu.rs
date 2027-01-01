@@ -137,6 +137,43 @@ struct Flying {
     chunks: Vec<Chunk>,
 }
 
+const PIPELINES: [(u32, &str); 16] = [
+    (pipeline::SOLID, "solid"),
+    (pipeline::COPY, "copy"),
+    (pipeline::COPY_SCALED, "copy_scaled"),
+    (pipeline::NEAREST_SCALED, "nearest_scaled"),
+    (pipeline::BOX_FILTER, "box_filter"),
+    (pipeline::OVER, "over"),
+    (pipeline::OVER_STRAIGHT, "over_straight"),
+    (pipeline::COVERAGE, "coverage"),
+    (pipeline::COVERAGE_SPANS, "coverage_spans"),
+    (pipeline::BITMAP_TEXT, "bitmap_text"),
+    (pipeline::LINE, "line"),
+    (pipeline::CIRCLE_FILL, "circle_fill"),
+    (pipeline::CIRCLE_OUTLINE, "circle_outline"),
+    (pipeline::ROUNDED_RECT, "rounded_rect"),
+    (pipeline::GRADIENT_V, "gradient_v"),
+    (pipeline::TRIANGLE, "triangle"),
+];
+
+/// Compile `pipeline` for targets of `format`.
+fn make_state(device: &Own, library: &Own, pipeline: u32, format: u32) -> Result<Own, i64> {
+    let (_, name) = PIPELINES.iter().find(|(known, _)| *known == pipeline).ok_or(-EINVAL)?;
+    let function = |name: &str| Own::given(msg![library.id(), "newFunctionWithName:", string(name); Id]).ok_or(-EIO);
+    let (vertex, fragment) = (function("quad_corner")?, function(name)?);
+    let wanted = Own::given(msg![class!("MTLRenderPipelineDescriptor"), "new"; Id]).ok_or(-ENOMEM)?;
+    msg![wanted.id(), "setVertexFunction:", vertex.id()];
+    msg![wanted.id(), "setFragmentFunction:", fragment.id()];
+    let colors = msg![wanted.id(), "colorAttachments"; Id];
+    msg![msg![colors, "objectAtIndexedSubscript:", 0usize; Id], "setPixelFormat:", pixel_format(format)];
+    let mut error = NIL;
+    let state = msg![device.id(), "newRenderPipelineStateWithDescriptor:error:", wanted.id(), &raw mut error; Id];
+    Own::given(state).ok_or_else(|| {
+        eprintln!("BreenGL's pipeline {name}: {}", text(msg![error, "localizedDescription"; Id]));
+        -EIO
+    })
+}
+
 struct Metal {
     device: Own,
     queue: Own,
@@ -236,6 +273,15 @@ impl Metal {
                 eprintln!("BreenGL's pipelines: {}", text(msg![error, "localizedDescription"; Id]));
                 return Err(-EIO);
             };
+            // The first time on a Mac, a pipeline takes up to 100 ms. They are all compiled now, aside, so
+            // that none waits for that when it is first drawn with: Metal keeps what it compiled.
+            let (shared, source) = (device.clone(), library.clone());
+            let aside = std::thread::Builder::new().name("breengel-pipelines".into());
+            let _ = aside.spawn(move || pool(|| {
+                for (pipeline, _) in PIPELINES {
+                    let _ = make_state(&shared, &source, pipeline, format::B8G8R8A8);
+                }
+            }));
             let queue = Own::given(msg![device.id(), "newCommandQueue"; Id]).ok_or(-ENOMEM)?;
             Ok(Self {
                 device,
@@ -250,45 +296,11 @@ impl Metal {
         })
     }
 
-    fn function(&self, name: &str) -> Result<Own, i64> {
-        Own::given(msg![self.library.id(), "newFunctionWithName:", string(name); Id]).ok_or(-EIO)
-    }
-
     fn state(&mut self, pipeline: u32, format: u32) -> Result<Id, i64> {
         if let Some(state) = self.states.get(&(pipeline, format)) {
             return Ok(state.id());
         }
-        let name = match pipeline {
-            pipeline::SOLID => "solid",
-            pipeline::COPY => "copy",
-            pipeline::COPY_SCALED => "copy_scaled",
-            pipeline::NEAREST_SCALED => "nearest_scaled",
-            pipeline::BOX_FILTER => "box_filter",
-            pipeline::OVER => "over",
-            pipeline::OVER_STRAIGHT => "over_straight",
-            pipeline::COVERAGE => "coverage",
-            pipeline::COVERAGE_SPANS => "coverage_spans",
-            pipeline::BITMAP_TEXT => "bitmap_text",
-            pipeline::LINE => "line",
-            pipeline::CIRCLE_FILL => "circle_fill",
-            pipeline::CIRCLE_OUTLINE => "circle_outline",
-            pipeline::ROUNDED_RECT => "rounded_rect",
-            pipeline::GRADIENT_V => "gradient_v",
-            pipeline::TRIANGLE => "triangle",
-            _ => return Err(-EINVAL),
-        };
-        let (vertex, fragment) = (self.function("quad_corner")?, self.function(name)?);
-        let wanted = Own::given(msg![class!("MTLRenderPipelineDescriptor"), "new"; Id]).ok_or(-ENOMEM)?;
-        msg![wanted.id(), "setVertexFunction:", vertex.id()];
-        msg![wanted.id(), "setFragmentFunction:", fragment.id()];
-        let colors = msg![wanted.id(), "colorAttachments"; Id];
-        msg![msg![colors, "objectAtIndexedSubscript:", 0usize; Id], "setPixelFormat:", pixel_format(format)];
-        let mut error = NIL;
-        let state = msg![self.device.id(), "newRenderPipelineStateWithDescriptor:error:", wanted.id(), &raw mut error; Id];
-        let Some(state) = Own::given(state) else {
-            eprintln!("BreenGL's pipeline {name}: {}", text(msg![error, "localizedDescription"; Id]));
-            return Err(-EIO);
-        };
+        let state = make_state(&self.device, &self.library, pipeline, format)?;
         let id = state.id();
         self.states.insert((pipeline, format), state);
         Ok(id)
