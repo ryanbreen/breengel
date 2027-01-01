@@ -77,6 +77,9 @@ pub fn set_caret(_id: u64, _caret: abi::Rect) -> Result<(), Error> {
     Ok(())
 }
 
+/// Breenix's compositor has its own shortcuts before the windows get a key, and no menus after them.
+pub fn leave(_serial: u64) {}
+
 /// The compositor does not take this from a program: the user fills the screen with a window.
 pub fn set_full_screen(_id: u64, _full: bool) -> Result<(), Error> {
     Err(Errno::ENOSYS.into())

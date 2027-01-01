@@ -185,8 +185,9 @@ pub fn window_action(input: &KeyInput) -> Option<WindowAction> {
 }
 
 /// The character typed with a shortcut, as its key's unshifted base: Control's control
-/// bytes become their letters, letters fold to lowercase, and shifted US punctuation folds
-/// to its key. Navigation keys and empty text give no character.
+/// bytes become their letters, letters fold to lowercase, and with Shift held US punctuation
+/// folds to its key. Without Shift it is the key's own, as `&` is on a French keyboard.
+/// Navigation keys and empty text give no character.
 pub fn typed(input: &KeyInput) -> Option<u8> {
     if !matches!(input.key, Key::Char | Key::Space) {
         return None;
@@ -194,7 +195,8 @@ pub fn typed(input: &KeyInput) -> Option<u8> {
     let &byte = input.text.as_bytes().first()?;
     Some(match byte {
         1..=26 => b'a' + byte - 1,
-        _ => base(byte),
+        _ if input.shift => base(byte),
+        _ => byte.to_ascii_lowercase(),
     })
 }
 

@@ -22,6 +22,9 @@ fn command_and_control_match_by_the_letter_typed() {
     assert!(!undo.matches(&cmd("x", false)));
     // Shifted punctuation matches its key; zoom in takes = with or without Shift.
     assert!(Shortcut::cmd_shift(b'.').matches(&cmd(">", true)));
+    // Without Shift it is the key's own, as on a French keyboard, and no digit.
+    assert!(!Shortcut::cmd(b'7').matches(&cmd("&", false)));
+    assert!(Shortcut::cmd_shift(b'7').matches(&cmd("&", true)));
     assert!(Shortcut::cmd(b'+').matches(&cmd("=", false)));
     assert!(Shortcut::cmd(b'+').matches(&cmd("+", true)));
     assert!(Shortcut::cmd(b',').matches(&ctrl(",", false)));

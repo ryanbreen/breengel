@@ -532,8 +532,8 @@ impl<'a, A: App> Runner<'a, A> {
                 }
                 delivered.key_input().map_or(Handled::NoChange, |key| self.key(&key))
             }
-            // The compositor sends a key's text with the key and again on its own; text no key
-            // press brought (an input method's, say) comes only on its own.
+            // Breenix's compositor sends a key's text with the key and again on its own; text no
+            // key press brought (an input method's, say) comes only on its own.
             Event::Text { text } => {
                 let again = self.typed.take().is_some_and(|(source, typed)| {
                     typed == *text && source_order(serial).is_some_and(|(of, _)| of == source)

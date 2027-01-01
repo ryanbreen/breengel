@@ -613,6 +613,9 @@ impl Window {
             let d = Delivered::from_raw(r);
             let handled = handler(&d);
             count += 1;
+            if handled == Handled::NoChange && d.modifiers.logo && matches!(d.event, Event::KeyPress { .. }) {
+                window::leave(d.serial);
+            }
             if d.serial != 0 {
                 self.handled = breengel_system::input::abi::advance_watermark(self.handled, d.serial);
                 self.since_pixel.push((d.serial, handled));

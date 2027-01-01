@@ -32,7 +32,8 @@ A new system is a third crate with the same names. `crates/suite` then says whet
 | `window::set_fine_scroll`, and `SCROLL_FINE`, `MAGNIFY`, `ROTATE` | a touchpad | none yet | `scrollWheel`, `magnifyWithEvent`, `rotateWithEvent` | `wl_pointer.axis_source`, and `pointer-gestures-v1` |
 | `window::set_full_screen` | | none | the green button's own | `xdg_toplevel.set_fullscreen` |
 | `window::Trees` | the tree that a test reads a window by | shared pages | none | none |
-| keys | Linux's key codes, with the text that each makes | the compositor's layout | `NSEvent`, through a table of key codes | `wl_keyboard`'s codes are these. The text comes from its XKB keymap, which BreenGL would have to read |
+| keys | Linux's key codes, with the text that each makes ([below](#keys-and-text)) | the compositor's layout, which sends the text again on its own | `NSEvent`, through a table of key codes, and the input context | `wl_keyboard`'s codes are these. The text comes from its XKB keymap, which BreenGL would have to read |
+| `window::leave` | a key with Command that the program did not take | nothing: the compositor has its own before the program | the menu bar gets it | nothing |
 | `clipboard::set`, `get` | text | the compositor's socket | `NSPasteboard` | `wl_data_device` and a pipe |
 | `drag::request` | drags, by the requests of [section 19.5](breengel.md#195-drags-between-windows-and-the-pointers-shape) | the compositor's socket | `NSDraggingSession` and `NSDraggingDestination` | `wl_data_device.start_drag`, with files as `text/uri-list` |
 | `fonts::display`, `mono`, `named`, `config_file` | files of fonts | `/usr/share/fonts` | the bundle's, and Core Text for a name | the program's own, and a walk of the system's folders for a name |
@@ -46,6 +47,30 @@ A new system is a third crate with the same names. `crates/suite` then says whet
 The program's own loop stays in charge on every system: it calls `read_events` when it has nothing to do. macOS wants the
 opposite, so `crates/system` runs AppKit on a second stack of the main thread and changes over when the program waits. That is how
 a window goes on drawing while it is being resized.
+
+## Keys and text
+
+A key press gives the program one of two things: a command, which is the key with its modifiers, or text. On macOS that is one
+event, `KEY_PRESS`, which has its text in it. `TEXT` is for text that is no key's own: what an input method composed, a letter with
+its dead key, and what a panel of the system gives. Breenix's compositor sends a key's text twice, in `KEY_PRESS` and in a `TEXT`
+with a number derived from the key's, and the app runner takes it once. An app of the runner gets every key and every text as a
+`UiEvent::Key` on both systems.
+
+- Whatever AppKit gives by `insertText` is text, also where Option made it. It comes with no modifier but Shift.
+- Marked text that ends by `unmarkText`, by a press of the pointer, or by a key with Command stays as text.
+- A key that an input method passes on after its text, as Return, comes after that text. A key that the method kept for itself does
+  not come.
+- An input method, or the list of accents, may replace what was typed since the last command. The program hears Backspace, and then
+  the text.
+- A key with Command goes by the Latin letter that it has while Command is held: on a Russian or a Greek keyboard too, and on one
+  that changes to QWERTY for Command. One with Control goes by the control character that the layout gives it.
+- A key with Command for which the event's handler returns `NoChange` goes on to the menu bar, where a service or the user's own
+  shortcut may have it. The items of the Edit menu stay still then, because the program has heard the key.
+- A held key repeats. Where a user would rather have the list of accents, `defaults write ID ApplePressAndHoldEnabled -bool true` with
+  the program's identifier gives that.
+
+`crates/system/src/mac/keying.rs` decides all this, and its test replays what macOS calls for the keys of eight layouts and input
+methods.
 
 ## What differs from system to system
 

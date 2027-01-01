@@ -65,11 +65,12 @@ pub enum Event {
     AnimationTick { time_ms: u64 },
     /// A key was pressed. `keycode` is the Linux key code, `text` the UTF-8 text the compositor
     /// attached, `ascii` its first byte when that is printable ASCII and Command is up (else
-    /// 0), and `repeat` marks an auto-repeat.
+    /// 0), and `repeat` marks an auto-repeat. On macOS the text of a key comes only here.
     KeyPress { ascii: u8, keycode: u32, modifiers: Modifiers, text: String, repeat: bool },
     /// A key was released.
     KeyRelease { keycode: u32, modifiers: Modifiers },
-    /// Text input, whole.
+    /// Text that no key made by itself, as an input method's. Breenix's compositor also sends the
+    /// text of a key press again here, and `app::Runner` leaves that out.
     Text { text: String },
     /// The pointer moved to window-local coordinates.
     MouseMove { x: i32, y: i32 },
@@ -242,7 +243,11 @@ impl Event {
         use libbui::Key;
         let Event::KeyPress { keycode, modifiers, text, .. } = self else { return None };
         let pad = pad_types(*keycode).map(|types| libbui::Pad { types, num_lock: !text.is_empty() });
+        // A key whose text is some other text than its own types that: with Option, the space bar has
+        // the space that does not break.
+        let typed = !text.is_empty() && text != " " && !text.starts_with(char::is_control);
         let key = match *keycode {
+            _ if typed => Key::Char,
             keys::ESC => Key::Escape,
             keys::BACKSPACE => Key::Backspace,
             keys::TAB => Key::Tab,

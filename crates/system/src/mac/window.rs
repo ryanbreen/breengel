@@ -55,7 +55,7 @@ pub(super) struct Win {
     pub owed: (f64, f64),
     /// Where text goes in, in device pixels, for the windows of an input method.
     pub caret: abi::Rect,
-    pub marked: String,
+    pub typing: super::keying::Typing,
     /// The last tick of the screen and the time between two, in nanoseconds.
     pub tick: u64,
     pub period: u64,
@@ -73,6 +73,10 @@ pub(super) struct App {
     last_turn: u64,
     /// Files to open that came before there was a window.
     pub files: Vec<WindowEvent>,
+    /// The last key with Command that the program got, and its number.
+    pub chord: Option<(u64, Own)>,
+    /// One that the program did not take, for the menus.
+    passed_on: Option<Own>,
 }
 
 /// What ends the program's wait.
@@ -108,6 +112,14 @@ impl Win {
             Some(last) if newest && last.kind == event.kind => *last = event,
             _ if full => self.lost += 1,
             _ => self.queue.push_back(event),
+        }
+    }
+    /// Put in the parts of one thing: all of them, or none.
+    pub fn push_all(&mut self, parts: Vec<WindowEvent>) {
+        if self.queue.len() + parts.len() <= QUEUE {
+            self.queue.extend(parts);
+        } else {
+            self.lost += parts.len() as u32;
         }
     }
     fn read(&mut self, out: &mut [WindowEvent]) -> usize {
@@ -158,6 +170,9 @@ extern "C" fn appkit() -> ! {
     let app = msg![class!("NSApplication"), "sharedApplication"; Id];
     loop {
         pool(|| {
+            if let Some(event) = with_app(|app| app.passed_on.take()).flatten() {
+                view::pass_on(&event);
+            }
             let over = over();
             // All that is there already comes in before the program goes on.
             let until = if over { msg![class!("NSDate"), "distantPast"; Id] } else { msg![class!("NSDate"), "distantFuture"; Id] };
@@ -220,6 +235,8 @@ fn start() -> Result<(), Error> {
             ids: 0,
             last_turn: 0,
             files: Vec::new(),
+            chord: None,
+            passed_on: None,
         }));
         msg![app, "finishLaunching"];
     });
@@ -281,7 +298,7 @@ pub fn create(width: u32, height: u32, _buffers: u32, _tree_kib: u32) -> Result<
             id: app.ids, window, view, layer: layer.clone(), target, width, height, scale,
             queue: app.files.drain(..).collect(), lost: 0, commit: 0, pixels: 0, meta: abi::Meta::ZERO,
             ordered: false, unseen: false, covered: false, minimized: false, focused: false, shown: (0, 0), together: false,
-            cursor: 0, fine: false, owed: (0.0, 0.0), caret: abi::Rect::default(), marked: String::new(), tick: 0, period: 0, link: None, frame_asked: 0,
+            cursor: 0, fine: false, owed: (0.0, 0.0), caret: abi::Rect::default(), typing: Default::default(), tick: 0, period: 0, link: None, frame_asked: 0,
         });
         (app.ids, app.windows.len())
     }).expect("started above");
@@ -557,6 +574,13 @@ pub fn set_fine_scroll(id: u64, fine: bool) -> Result<(), Error> {
 /// Say where text goes in, for the windows that an input method opens beside it.
 pub fn set_caret(id: u64, caret: abi::Rect) -> Result<(), Error> {
     with(id, |w| w.caret = caret)
+}
+
+/// The program has no use for the key press of this number, which had Command held: the menus get it.
+pub fn leave(serial: u64) {
+    with_app(|app| {
+        app.passed_on = app.chord.take_if(|(number, _)| *number == serial).map(|(_, event)| event).or(app.passed_on.take());
+    });
 }
 
 /// Fill the screen with the window, or end that.

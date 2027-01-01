@@ -2,7 +2,7 @@
 //! hears of both in the same way, as a key.
 
 use super::objc::{string, ClassBuilder, Id, Sel, NIL};
-use super::view::{methods, strike};
+use super::view::{choose, methods};
 use crate::window_abi::modifier::{SHIFT, SUPER};
 
 const SHIFT_KEY: usize = 1 << 17;
@@ -90,26 +90,26 @@ pub(super) fn front(app: Id) -> Id {
     if ours { view } else { NIL }
 }
 pub(super) fn quit(view: Id) {
-    strike(view, 'q', 16, SUPER);
+    choose(view, 'q', 16, SUPER);
 }
 
 extern "C" fn undo(view: Id, _: Sel, _: Id) {
-    strike(view, 'z', 44, SUPER);
+    choose(view, 'z', 44, SUPER);
 }
 extern "C" fn redo(view: Id, _: Sel, _: Id) {
-    strike(view, 'z', 44, SUPER | SHIFT);
+    choose(view, 'z', 44, SUPER | SHIFT);
 }
 extern "C" fn cut(view: Id, _: Sel, _: Id) {
-    strike(view, 'x', 45, SUPER);
+    choose(view, 'x', 45, SUPER);
 }
 extern "C" fn copy(view: Id, _: Sel, _: Id) {
-    strike(view, 'c', 46, SUPER);
+    choose(view, 'c', 46, SUPER);
 }
 extern "C" fn paste(view: Id, _: Sel, _: Id) {
-    strike(view, 'v', 47, SUPER);
+    choose(view, 'v', 47, SUPER);
 }
 extern "C" fn select_all(view: Id, _: Sel, _: Id) {
-    strike(view, 'a', 30, SUPER);
+    choose(view, 'a', 30, SUPER);
 }
 
 /// The view's answers to the items.

@@ -8,11 +8,17 @@ use core::cell::{Cell, RefCell};
 use core::ffi::c_void;
 use std::sync::OnceLock;
 
+use super::keying::{Out, Typing, NOWHERE};
 use super::objc::{pool, string, text, to_array, ClassBuilder, Id, NsRange, Own, Point, Rect, Sel, Size, NIL};
 use super::window::{event, seen, with_app, with_view};
 use super::{desktop, drag, keys, menu, turns};
 use crate::shared::more;
 use crate::window_abi::{button, cursor_shape, event_kind as kind, modifier, WindowEvent, EVENT_NUM_LOCK, EVENT_REPEAT};
+
+const SHIFT: usize = 1 << 17;
+const CONTROL: usize = 1 << 18;
+const OPTION: usize = 1 << 19;
+const COMMAND: usize = 1 << 20;
 
 #[link(name = "AppKit", kind = "framework")]
 #[link(name = "QuartzCore", kind = "framework")]
@@ -25,14 +31,7 @@ unsafe extern "C" {
     fn CGColorSpaceRelease(space: *mut c_void);
 }
 
-/// What a key made the input context say, while it is asked.
-#[derive(Default)]
-struct Keying {
-    inserted: Option<String>,
-    marked: bool,
-}
 thread_local! {
-    static KEYING: RefCell<Option<Keying>> = const { RefCell::new(None) };
     /// The last press or drag of the pointer, which a drag begins with.
     static POINTING: RefCell<Option<Own>> = const { RefCell::new(None) };
     static POINTER_HIDDEN: Cell<bool> = const { Cell::new(false) };
@@ -156,7 +155,6 @@ extern "C" fn tick(view: Id, _: Sel, link: Id) {
 /// which AppKit leaves out.
 pub(super) fn send(app: Id, event: Id) {
     const KEY_UP: usize = 11;
-    const COMMAND: usize = 1 << 20;
     let key = msg![event, "type"; usize] == KEY_UP && msg![event, "modifierFlags"; usize] & COMMAND != 0;
     let to = if key { msg![app, "keyWindow"; Id] } else { NIL };
     msg![if to.is_null() { app } else { to }, "sendEvent:", event];
@@ -201,6 +199,8 @@ extern "C" fn mouse_exited(view: Id, _: Sel, from: Id) {
 fn press(view: Id, from: Id, button: u32, pressed: bool) {
     if pressed {
         POINTING.set(Own::share(from));
+        // The press may take the caret elsewhere, and what is not settled stays where it is.
+        settle_marked(view);
     }
     let clicks = if pressed { msg![from, "clickCount"; isize].max(1) as u32 } else { 0 };
     push(view, WindowEvent { button, pressed: pressed.into(), clicks, ..pointer(view, from, kind::POINTER_BUTTON) });
@@ -299,53 +299,97 @@ fn key(from: Id, kind: u16) -> WindowEvent {
     WindowEvent { time_ns: nanos(from), modifiers: keys::modifiers(flags), keycode: keys::code(msg![from, "keyCode"; u16]), flags: num_lock, ..event(kind) }
 }
 
-/// A key went down, and typed `text`. The text comes again in an event of its own, with the number of
-/// the key's, as Breenix's compositor sends it.
-fn pressed(view: Id, from: Id, text: &str) {
+/// A key went down, as a command: its modifiers, and the character that it has with them.
+fn command(view: Id, from: Id, text: &str) -> u64 {
     let mut press = key(from, kind::KEY_PRESS);
     if msg![from, "isARepeat"; bool] {
         press.flags |= EVENT_REPEAT;
     }
-    press.set_text(text);
+    press.set_text(&keys::typed(press.keycode, text));
     push(view, press);
-    let types = press.modifiers & (modifier::CTRL | modifier::SUPER) == 0 && !text.is_empty() && !text.starts_with(char::is_control);
-    if types && press.flags & EVENT_REPEAT == 0 {
-        let mut again = event(kind::TEXT);
-        again.serial = crate::input::abi::derived_serial(press.serial, 1).unwrap_or(again.serial);
-        again.set_text(text);
-        push(view, again);
+    press.serial
+}
+
+/// Tell the program what came of a key, or of a call that no key made.
+fn tell(view: Id, from: Id, outs: Vec<Out>) {
+    for out in outs {
+        match out {
+            Out::Key => {
+                // A dead key before this one stands before its character, and was told already.
+                let all = text(msg![from, "characters"; Id]);
+                let own = all.char_indices().last().map_or(0, |(at, _)| at);
+                command(view, from, &all[own..]);
+            }
+            Out::Typed(text) => {
+                let mut press = key(from, kind::KEY_PRESS);
+                // The modifiers are in the text already: Option has made another character of it.
+                press.modifiers &= modifier::SHIFT;
+                if msg![from, "isARepeat"; bool] {
+                    press.flags |= EVENT_REPEAT;
+                }
+                press.set_text(&text);
+                push(view, press);
+            }
+            Out::Text(text) => {
+                let mut rest = text.as_str();
+                let mut parts = Vec::new();
+                while !rest.is_empty() {
+                    let mut part = event(kind::TEXT);
+                    part.set_text(rest);
+                    rest = &rest[part.text_len as usize..];
+                    parts.push(part);
+                }
+                with_view(view, |w| w.push_all(parts));
+            }
+            Out::Back => strike(view, '\u{8}', 14, 0),
+            Out::Marked(text, (from, to)) => {
+                let mut marked = event(more::kind::MARKED);
+                marked.set_text(&text);
+                let end = |at: usize| at.min(marked.text_len as usize) as i32;
+                (marked.x, marked.y) = (end(from), end(to));
+                push(view, marked);
+            }
+        }
+    }
+}
+/// What the input context says goes through `f`, and the program hears what comes out.
+fn typing(view: Id, f: impl FnOnce(&mut Typing) -> Vec<Out>) {
+    let outs = with_view(view, |w| f(&mut w.typing)).unwrap_or_default();
+    tell(view, NIL, outs);
+}
+/// Nothing is marked from here on: what was is text now. The caret may be elsewhere after this.
+fn settle_marked(view: Id) {
+    let composing = with_view(view, |w| w.typing.composing()).unwrap_or(false);
+    typing(view, |t| { let outs = t.unmark(); t.forget(); outs });
+    if composing {
+        msg![msg![view, "inputContext"; Id], "discardMarkedText"];
     }
 }
 
-/// Text that no key typed: an input method's, or one from the system's list of characters.
-fn inserted(view: Id, text: &str) {
-    let mut rest = text;
-    while !rest.is_empty() {
-        let mut part = event(kind::TEXT);
-        part.set_text(rest);
-        rest = &rest[part.text_len as usize..];
-        push(view, part);
-    }
+/// Whether an input method has the keyboard, and not only a layout.
+fn has_input_method(view: Id) -> bool {
+    !text(msg![msg![view, "inputContext"; Id], "selectedKeyboardInputSource"; Id]).contains(".keylayout.")
 }
 
 extern "C" fn key_down(view: Id, _: Sel, from: Id) {
-    let characters = text(msg![from, "characters"; Id]);
-    let chord = flags(from) & (1 << 18 | 1 << 20) != 0;
-    if chord {
-        return pressed(view, from, &characters);
+    let held = flags(from);
+    if held & COMMAND != 0 {
+        chord(view, from);
+        return;
     }
-    let code = keys::code(msg![from, "keyCode"; u16]);
-    let composing = with_view(view, |w| !w.marked.is_empty()).unwrap_or(false);
-    KEYING.set(Some(Keying::default()));
+    let composing = with_view(view, |w| w.typing.composing()).unwrap_or(false);
+    // A key with Control is the program's, but an input method has some of its own. The context never
+    // gets the others: AppKit's own table of keys takes some, such as Control Q, which quotes the next.
+    if held & CONTROL != 0 && !composing && !(held & SHIFT != 0 && has_input_method(view)) {
+        with_view(view, |w| w.typing.forget());
+        command(view, from, &text(msg![from, "characters"; Id]));
+        return;
+    }
+    // Nobody asks the event for its characters before the context has it: that uses up a dead key.
+    with_view(view, |w| w.typing.begin());
     msg![view, "interpretKeyEvents:", to_array(&[from])];
-    let said = KEYING.take().unwrap_or_default();
-    match said.inserted {
-        // What a composition ends in is no key's own text.
-        Some(text) if composing || text.len() > crate::window_abi::limits::EVENT_TEXT => inserted(view, &text),
-        Some(text) => pressed(view, from, &text),
-        None if said.marked || composing => {}
-        None => pressed(view, from, &keys::typed(code, &characters)),
-    }
+    let outs = with_view(view, |w| w.typing.end()).unwrap_or_default();
+    tell(view, from, outs);
 }
 extern "C" fn key_up(view: Id, _: Sel, from: Id) {
     push(view, key(from, kind::KEY_RELEASE));
@@ -357,30 +401,66 @@ extern "C" fn flags_changed(view: Id, _: Sel, from: Id) {
     }
 }
 
+/// The character that goes with a shortcut of Command.
+fn letter(from: Id) -> String {
+    let with = |modifiers: usize| text(msg![from, "charactersByApplyingModifiers:", modifiers; Id]);
+    keys::letter(&with(0), &with(flags(from) & SHIFT | COMMAND), &text(msg![from, "charactersIgnoringModifiers"; Id]))
+}
+/// A key with Command. What was being typed is settled first.
+fn chord(view: Id, from: Id) -> u64 {
+    settle_marked(view);
+    command(view, from, &letter(from))
+}
+
+thread_local! {
+    /// The menus are looked through for a key that the program has heard already.
+    static PASSED_ON: Cell<bool> = const { Cell::new(false) };
+}
+
 /// A chord with Command: the program's own first, except what every Mac program leaves to the menus.
 extern "C" fn key_equivalent(view: Id, _: Sel, from: Id) -> bool {
     const KEY_DOWN: usize = 10;
-    let (control, option, command) = (1 << 18, 1 << 19, 1 << 20);
-    let held = flags(from) & (control | option | command);
-    let key = text(msg![from, "charactersIgnoringModifiers"; Id]);
-    let system = match key.to_lowercase().as_str() {
-        "h" => held == command || held == command | option,
-        "m" | "`" | "~" => held & command != 0,
-        "f" => held == command | control,
-        _ => false,
-    };
-    if msg![from, "type"; usize] != KEY_DOWN || held & command == 0 || system || !focused(view) {
+    let held = flags(from) & (CONTROL | OPTION | COMMAND);
+    if msg![from, "type"; usize] != KEY_DOWN || held & COMMAND == 0 || PASSED_ON.get() || !focused(view) {
         return false;
     }
-    pressed(view, from, &key);
+    let system = match letter(from).to_lowercase().as_str() {
+        "h" => held == COMMAND || held == COMMAND | OPTION,
+        "m" | "`" | "~" => true,
+        "f" => held == COMMAND | CONTROL,
+        _ => false,
+    };
+    if system {
+        return false;
+    }
+    let serial = chord(view, from);
+    with_app(|app| app.chord = Own::share(from).map(|event| (serial, event)));
     true
+}
+/// Give the menus a key that the program did not take. What is in them for the program itself stays
+/// still: it has heard the key.
+pub(super) fn pass_on(event: &Own) {
+    PASSED_ON.set(true);
+    let app = msg![class!("NSApplication"), "sharedApplication"; Id];
+    msg![msg![app, "mainMenu"; Id], "performKeyEquivalent:", event.id(); bool];
+    PASSED_ON.set(false);
+}
+pub(super) fn passed_on() -> bool {
+    PASSED_ON.get()
 }
 fn focused(view: Id) -> bool {
     msg![msg![view, "window"; Id], "firstResponder"; Id] == view
 }
 
-/// Press a key for the user, who chose it in a menu.
-pub(super) fn strike(view: Id, letter: char, code: u32, modifiers: u32) {
+/// Choose an item of the menus that the program knows as a key.
+pub(super) fn choose(view: Id, letter: char, code: u32, modifiers: u32) {
+    if !passed_on() {
+        settle_marked(view);
+        strike(view, letter, code, modifiers);
+    }
+}
+/// Press a key that nobody pressed.
+fn strike(view: Id, letter: char, code: u32, modifiers: u32) {
     let mut press = WindowEvent { modifiers, keycode: code, ..event(kind::KEY_PRESS) };
     press.set_text(letter.encode_utf8(&mut [0; 4]));
     push(view, press);
@@ -393,51 +473,41 @@ fn plain(object: Id) -> String {
     text(if attributed { msg![object, "string"; Id] } else { object })
 }
 
-extern "C" fn insert_text(view: Id, _: Sel, what: Id, _: NsRange) {
-    let text = plain(what);
-    settle_marked(view, String::new(), (0, 0));
-    let keyed = KEYING.with_borrow_mut(|keying| keying.as_mut().map(|k| k.inserted.get_or_insert_default().push_str(&text)));
-    if keyed.is_none() {
-        inserted(view, &text);
-    }
+fn known(range: NsRange) -> Option<(usize, usize)> {
+    (range.location != NOWHERE).then_some((range.location, range.length))
 }
-extern "C" fn set_marked(view: Id, _: Sel, what: Id, selected: NsRange, _: NsRange) {
-    let text = plain(what);
-    // AppKit counts in UTF-16, and the event in bytes.
-    let byte = |unit: usize| {
-        let mut units = 0;
-        text.char_indices().find(|(_, c)| { let here = units >= unit; units += c.len_utf16(); here }).map_or(text.len(), |(i, _)| i)
-    };
-    let range = (byte(selected.location), byte(selected.location.saturating_add(selected.length)));
-    KEYING.with_borrow_mut(|keying| if let Some(k) = keying { k.marked = true });
-    settle_marked(view, text, range);
+fn ns_range(range: Option<(usize, usize)>) -> NsRange {
+    let (location, length) = range.unwrap_or((NOWHERE, 0));
+    NsRange { location, length }
 }
-fn settle_marked(view: Id, text: String, (from, to): (usize, usize)) {
-    with_view(view, |w| {
-        if w.marked != text {
-            let mut marked = WindowEvent { x: from as i32, y: to as i32, ..event(more::kind::MARKED) };
-            marked.set_text(&text);
-            w.push(marked);
-            w.marked = text;
-        }
-    });
+extern "C" fn insert_text(view: Id, _: Sel, what: Id, to: NsRange) {
+    let text = plain(what);
+    typing(view, |t| t.insert(&text, known(to)));
+}
+extern "C" fn set_marked(view: Id, _: Sel, what: Id, selected: NsRange, to: NsRange) {
+    let text = plain(what);
+    typing(view, |t| t.mark(&text, known(selected).unwrap_or((usize::MAX, 0)), known(to)));
 }
 extern "C" fn unmark(view: Id, _: Sel) {
-    settle_marked(view, String::new(), (0, 0));
+    typing(view, Typing::unmark);
 }
-const NOWHERE: NsRange = NsRange { location: isize::MAX as usize, length: 0 };
-extern "C" fn selected_range(_: Id, _: Sel) -> NsRange {
-    NsRange::default()
+extern "C" fn selected_range(view: Id, _: Sel) -> NsRange {
+    ns_range(with_view(view, |w| w.typing.selected_range()))
 }
 extern "C" fn marked_range(view: Id, _: Sel) -> NsRange {
-    let length = with_view(view, |w| w.marked.encode_utf16().count()).unwrap_or(0);
-    if length == 0 { NOWHERE } else { NsRange { location: 0, length } }
+    ns_range(with_view(view, |w| w.typing.marked_range()).flatten())
 }
 extern "C" fn has_marked(view: Id, _: Sel) -> bool {
-    with_view(view, |w| !w.marked.is_empty()).unwrap_or(false)
+    with_view(view, |w| w.typing.composing()).unwrap_or(false)
 }
-extern "C" fn attributed_substring(_: Id, _: Sel, _: NsRange, _: *mut NsRange) -> Id {
-    NIL
+extern "C" fn attributed_substring(view: Id, _: Sel, range: NsRange, actual: *mut NsRange) -> Id {
+    let Some((at, text)) = with_view(view, |w| w.typing.text_in((range.location, range.length))).flatten() else { return NIL };
+    // SAFETY: AppKit gives a place for the range, or none.
+    if let Some(actual) = unsafe { actual.as_mut() } {
+        *actual = NsRange { location: at, length: text.encode_utf16().count() };
+    }
+    let made = msg![msg![class!("NSAttributedString"), "alloc"; Id], "initWithString:", string(&text); Id];
+    msg![made, "autorelease"; Id]
 }
 extern "C" fn attributes(_: Id, _: Sel) -> Id {
     msg![class!("NSArray"), "array"; Id]
@@ -454,9 +524,11 @@ extern "C" fn first_rect(view: Id, _: Sel, _: NsRange, _: *mut NsRange) -> Rect 
     msg![msg![view, "window"; Id], "convertRectToScreen:", at; Rect]
 }
 extern "C" fn character_index(_: Id, _: Sel, _: Point) -> usize {
-    NOWHERE.location
+    NOWHERE
 }
-extern "C" fn do_command(_: Id, _: Sel, _: Sel) {}
+extern "C" fn do_command(view: Id, _: Sel, _: Sel) {
+    typing(view, Typing::command);
+}
 
 // ── The pointer's shape ──────────────────────────────────────────────────────────────────────────
 
@@ -521,6 +593,7 @@ extern "C" fn became_key(view: Id, _: Sel, _: Id) {
 extern "C" fn resigned_key(view: Id, _: Sel, _: Id) {
     with_view(view, |w| {
         w.focused = false;
+        w.typing.forget();
         w.push(event(kind::FOCUS_LOST));
     });
 }

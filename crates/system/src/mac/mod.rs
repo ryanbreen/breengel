@@ -9,6 +9,7 @@ pub mod folders;
 pub mod fonts;
 pub mod gpu;
 pub mod image;
+mod keying;
 mod keys;
 pub mod local_time;
 mod menu;

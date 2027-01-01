@@ -41,18 +41,46 @@ pub fn typed(code: u32, text: &str) -> String {
     }
     text.chars()
         .filter(|c| !('\u{f700}'..='\u{f8ff}').contains(c))
-        .map(|c| match c {
-            '\r' => '\n',
-            '\u{7f}' => '\u{8}',
-            '\u{19}' => '\t',
-            c => c,
+        .map(|c| match (code, c) {
+            (28, '\r') => '\n',
+            (_, '\u{7f}') => '\u{8}',
+            // Tab with Shift. With Control, this is the letter Y.
+            (15, '\u{19}') => '\t',
+            _ => c,
         })
         .collect()
+}
+
+/// The character that a shortcut with Command goes by, from the ones that the key has with no modifier,
+/// with Command (and Shift, if it is held), and with Shift alone if it is held. A layout of other
+/// letters than the Latin ones has those with Command held, and so has one that changes places then.
+pub fn letter(plain: &str, command: &str, shifted: &str) -> String {
+    let latin = command.chars().all(|c| c.is_ascii_graphic()) && !command.is_empty();
+    // A dead key has no character until Command is held.
+    if latin && command != plain || shifted.is_empty() { command.into() } else { shifted.into() }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_shortcut_goes_by_the_latin_letter() {
+        // As macOS 27.3.1 gives them: the layout, the key and what it has alone, with Command, and with Shift.
+        for (key, plain, command, shifted, wanted) in [
+            ("US, C", "c", "c", "c", "c"), ("US, Shift Z", "z", "z", "Z", "Z"), ("US, =", "=", "=", "=", "="),
+            ("German, Y", "y", "y", "y", "y"), ("German, Shift 7", "7", "7", "/", "/"), ("German, ´", "", "´", "", "´"),
+            ("French, A", "a", "a", "a", "a"), ("French, &", "&", "&", "&", "&"), ("French, Shift &", "&", "1", "1", "1"),
+            ("Spanish, `", "", "`", "", "`"), ("Spanish, º", "º", "º", "º", "º"),
+            ("Russian, С", "с", "c", "с", "c"), ("Russian, Shift Я", "я", "Z", "Я", "Z"),
+            ("Greek, ψ", "ψ", "c", "ψ", "c"), ("Greek, ;", ";", "q", ";", "q"), ("Hebrew, ב", "ב", "c", "ב", "c"), ("Hebrew, /", "/", "q", "/", "q"),
+            ("Dvorak, J", "j", "j", "j", "j"), ("Dvorak with QWERTY for Command, J", "j", "c", "j", "c"),
+            ("Arabic, ذ", "ذ", "c", "ذ", "c"), ("Korean, ㅎ", "ㅎ", "g", "ㅎ", "g"),
+            ("Return", "\r", "\r", "\r", "\r"), ("left", "\u{f702}", "\u{1c}", "\u{f702}", "\u{f702}"), ("Backspace", "\u{7f}", "\u{8}", "\u{7f}", "\u{7f}"),
+        ] {
+            assert_eq!(letter(plain, command, shifted), wanted, "{key}");
+        }
+    }
 
     #[test]
     fn keys_keep_their_places() {
@@ -63,7 +91,8 @@ mod tests {
             assert_eq!(code(key), code_wanted, "{key:#x}");
         }
         assert_eq!(code(0xffff), 0);
-        for (code, text, wanted) in [(28, "\r", "\n"), (96, "\u{3}", "\n"), (46, "\u{3}", "\u{3}"), (105, "\u{f702}", ""), (14, "\u{7f}", "\u{8}"), (18, "é", "é")] {
+        for (code, text, wanted) in [(28, "\r", "\n"), (96, "\u{3}", "\n"), (46, "\u{3}", "\u{3}"), (105, "\u{f702}", ""), (14, "\u{7f}", "\u{8}"), (18, "é", "é"),
+            (15, "\u{19}", "\t"), (21, "\u{19}", "\u{19}"), (50, "\r", "\r")] {
             assert_eq!(typed(code, text), wanted);
         }
     }
