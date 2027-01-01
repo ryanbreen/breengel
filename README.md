@@ -4,4 +4,4 @@ The library that draws the desktop of [Breenix](https://github.com/ryanbreen/bre
 
 ## License
 
-Version 2 of the GPL, and only version 2 ([LICENSE](LICENSE)), with the Classpath exception ([EXCEPTIONS.md](EXCEPTIONS.md)), as in Breenix. Programs that you write with it are yours, under any license you like.
+Licensed under either of the MIT License ([LICENSE-MIT](LICENSE-MIT)) or the Apache License, Version 2.0 ([LICENSE-APACHE](LICENSE-APACHE)), at your option.
