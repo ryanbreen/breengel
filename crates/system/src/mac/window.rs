@@ -238,6 +238,10 @@ impl Trees {
     pub fn readers(&self) -> u64 {
         0
     }
+    /// The bytes of a page.
+    pub fn page_len(&self) -> usize {
+        0
+    }
     /// The page that goes with a target that was acquired.
     pub fn page(&mut self, _buffer: u32) -> &mut [u8] {
         &mut []

@@ -10,6 +10,7 @@
 //! `breengel-suite` runs every case, each in a process of its own, and ends with a table of how many of
 //! each kind pass. `breengel-suite KIND` or `KIND/NAME` runs those, `--pictures FOLDER` keeps what each
 //! case drew, and `--left-out` names the cases that only Breenix can answer, with the reason.
+#![forbid(unsafe_code)]
 
 mod digest;
 mod gpu_checks;

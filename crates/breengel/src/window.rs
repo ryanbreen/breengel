@@ -291,6 +291,9 @@ impl Window {
     /// Write serialized tree bytes into the currently acquired buffer's page.
     /// ACQUIRE makes only this page writable; COMMIT seals it with the pixels.
     pub fn write_tree(&mut self, bytes: &[u8]) -> Result<(), Error> {
+        if bytes.len() > self.trees.page_len() {
+            return Err(Error::Os(Errno::EINVAL));
+        }
         let buffer = self.acquire(u64::MAX)?.buffer;
         let page = self.trees.page(buffer).get_mut(..bytes.len()).ok_or(Error::Os(Errno::EINVAL))?;
         page.copy_from_slice(bytes);

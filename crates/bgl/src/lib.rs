@@ -254,7 +254,7 @@ pub struct Texture {
     height: u32,
 }
 impl Texture {
-    /// The Image upload boundary in gpu.md section 2.4: the image library constructs Decoded.
+    /// The boundary for pictures: the image library constructs Decoded.
     pub fn from_decoded(context: &Context, image: libimg::Decoded<'_>) -> Result<Self, i64> {
         let owner = breengel_system::process::getpid().map_err(|e| match e {
             breengel_system::error::Error::Os(errno) => -(errno as i64),

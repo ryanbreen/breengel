@@ -34,6 +34,11 @@ impl Trees {
         state.readers.load(Ordering::Acquire)
     }
 
+    /// The bytes of a page.
+    pub fn page_len(&self) -> usize {
+        self.page
+    }
+
     /// The page that goes with `buffer`, which the caller has acquired.
     pub fn page(&mut self, buffer: u32) -> &mut [u8] {
         if buffer as usize >= self.buffers {

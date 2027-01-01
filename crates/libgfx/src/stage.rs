@@ -1,4 +1,4 @@
-//! The run stage drawn on the GPU (docs/breengel.md section 23; gpu.md section 2.5): the
+//! The run stage drawn on the GPU (docs/breengel.md section 23): the
 //! production renderer of the suite runner's stage. Its layout, colors and text are section
 //! 23's, which `libgfx-ref`'s CPU stage also draws as the runner's oracle. Pictures (tile
 //! thumbnails and spotlight panes) are GPU sources: regions of resources the caller holds,

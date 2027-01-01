@@ -1,7 +1,63 @@
 # BreenGL
 
-The library that draws the desktop of [Breenix](https://github.com/ryanbreen/breenix): shapes, text, pictures, windows, and widgets, all on the GPU. It is moving here from Breenix's repository, so that programs made with it look the same on macOS, Linux, and FreeBSD too.
+BreenGL draws windows: shapes, text, pictures, and a set of widgets, all on the GPU. It began as the library behind the desktop of
+[Breenix](https://github.com/ryanbreen/breenix), an operating system of its own, and a program made with it looks the same there and on
+macOS, to the pixel. Linux and FreeBSD are next, on Wayland.
+
+It is written in Rust with no third-party crate. It reads TrueType fonts, PNG, and BMP itself, and draws text from the outlines.
+
+## What works
+
+| | |
+| --- | --- |
+| Breenix | everything. Breenix still builds from its own copy, and [docs/breenix.md](docs/breenix.md) has the steps for taking this one |
+| macOS on Apple silicon | windows, the menu bar, full screen, light and dark, Retina, touchpads, input methods, the clipboard, and drags to and from other programs |
+| Linux, FreeBSD | not yet. [docs/backends.md](docs/backends.md) says what each needs |
+
+## Try it on a Mac
+
+You need Rust, and nothing else.
+
+```
+cargo run --release -p breengel-bundle -- breengel-example --name "BreenGL Example" --icon crates/example/icon.png --opens
+open "target/apps/BreenGL Example.app"
+```
+
+`breengel-bundle` makes a Mac application of any program in the workspace, with a signature that only your own Mac trusts.
+
+## Write a program
+
+`crates/example` is one: a window with text, a button, a picture, a moving shape, a field, and a page to scroll. A program implements
+`breengel::app::App`, draws into a `Surface`, and describes what it shows in a tree, which is how tests read it. It has no code for any
+one system.
+
+- `breengel`: windows, events, the clock, and fonts
+- `libbui`: buttons, fields, lists, menus, dialogs, and the look they share
+- `libgfx`: shapes, pictures, and text
+- `libimg`, `libfont`, and `libicon`: pictures, fonts, and icons
+- `bgl`: the device, as a [stream of commands](docs/stream.md)
+
+A program that has one look of its own, light or dark, says so with `breengel::look::keep`.
+
+## Check that the pixels are right
+
+```
+cargo run --release -p breengel-suite
+```
+
+This runs the 224 cases of Breenix's own suite whose answers are pixels, text, pictures, or widgets. It draws without a window and ends with a
+table. `--left-out` names the other 178, which only Breenix's window manager can answer. Every pixel is compared, and has to be equal.
+
+`cargo test` runs the tests of each library.
+
+## Read more
+
+- [docs/breengel.md](docs/breengel.md): the contract, which says what each call draws
+- [docs/stream.md](docs/stream.md): the commands that every device gets
+- [docs/backends.md](docs/backends.md): what a system has to have
+- [docs/unsafe.md](docs/unsafe.md): what the unsafe code relies on
+- [docs/origin.md](docs/origin.md): where every part comes from
 
 ## License
 
-Licensed under either of the MIT License ([LICENSE-MIT](LICENSE-MIT)) or the Apache License, Version 2.0 ([LICENSE-APACHE](LICENSE-APACHE)), at your option.
+Licensed under either of the MIT License ([LICENSE-MIT](LICENSE-MIT)) or the Apache License, Version 2.0 ([LICENSE-APACHE](LICENSE-APACHE)), at your option. The fonts and some test data have licenses of their own, which [docs/origin.md](docs/origin.md) lists.

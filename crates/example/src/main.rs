@@ -2,6 +2,7 @@
 //!
 //! Two ways to start it open no window: `--measure` says how long a frame takes at 2560 by 1600, and
 //! `--picture FILE` writes the window's first frame.
+#![forbid(unsafe_code)]
 
 mod measure;
 mod picture;

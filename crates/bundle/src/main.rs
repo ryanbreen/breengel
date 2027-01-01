@@ -4,6 +4,7 @@
 //! folder of the package's workspace. The fonts of BreenGL go with it, and those of `--fonts`. The icon is a square PNG of 128, 256, 512, or 1024 pixels. With
 //! `--opens` files can be dropped on the program's Dock icon. The signature is local: another Mac asks
 //! before it opens the program.
+#![forbid(unsafe_code)]
 
 use std::path::{Path, PathBuf};
 use std::process::Command;

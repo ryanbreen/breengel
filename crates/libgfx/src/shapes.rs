@@ -1,7 +1,7 @@
 //! Shapes (docs/breengel.md section 5): each primitive clips its bounding box against the
 //! surface and the clip in i64, emits no instance when that is empty, and otherwise one instance
 //! of its profile pipeline over the visible box (four `solid` rectangles for `draw_rect`).
-//! The device evaluates each pixel's membership by the closed forms of gpu.md section 1.5.1,
+//! The device evaluates each pixel's membership by the closed forms of docs/breengel.md section 5,
 //! so no path is walked on the CPU. CPU geometry setup is a constant number of steps per
 //! primitive (section 7).
 

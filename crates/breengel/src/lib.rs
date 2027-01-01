@@ -27,7 +27,7 @@
 //! # Quick Start
 //!
 //! An app implements `app::App` and hands itself to `app::run`, which owns the window, the
-//! events, and the frames; `app` has an example, and `docs/gui/writing-an-app.md` is the guide.
+//! events, and the frames; `app` has an example, and `crates/example` is a whole program.
 //! `Window` is the layer below, for a program that needs its own loop.
 #![forbid(unsafe_code)]
 

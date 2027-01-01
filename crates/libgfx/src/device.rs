@@ -15,7 +15,7 @@ pub(crate) struct Device {
     /// Textures holding a declared table, by `Table`.
     tables: [Option<Table>; TABLES],
     /// The bytes this context uploaded from declared tables and crossing geometry, its only
-    /// uploads (gpu.md section 2.4), as the core counts them.
+    /// uploads, as the core counts them.
     pub(crate) declared: u64,
 }
 

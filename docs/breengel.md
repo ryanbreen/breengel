@@ -1,15 +1,14 @@
 # BreenGL: the written contract
 
-This is the contract the `breengel` suite (`docs/suites/breengel.json`, `/sbin/suite-breengel`) cites, as
-the POSIX suites cite the standard. It fixes BreenGL's 2D library, its text, font, image and widget layers,
-and the window protocol, userspace GPU compositor and device observation path, to the precision the cases need:
-the API each case calls, the formula or literal table its expected pixels come from, the parser and decoder
-bounds, the window interface's semantics and the error each operation returns. The plan of record is
-`docs/gui/plan.md`; section numbers written "plan §N" refer to it. Where the plan already fixes a rule, this
-document transcribes it and gives it a section number; where it leaves a detail to this contract, the detail
-is fixed here. The GPU rebuild follows `gpu.md` section 2 and rulings B1–B8; its
-[case reconciliation](breengel-gpu-cases.md) assigns all 399 cases and the five retired identities;
-ruling B41 adds `events/resize-request`, the 400th.
+This is the contract that the suite (`crates/suite`) cites. It fixes the 2D library, its text, font,
+picture, and widget layers, and the window events, to the precision that the cases need: the calls, the formula or
+the table that the expected pixels come from, the bounds of the parsers, and the errors. It holds on every system.
+
+It was written for Breenix, where BreenGL began. Breenix's kernel has parts of its own that no other system has: the
+window system call, the compositor's side of it, the readback of the screen, and the stage on which its suites run. Those are
+sections 17, 18, and 20 to 24 of [Breenix's copy](https://github.com/ryanbreen/breenix/blob/main/docs/gui/breengel.md),
+and the numbers are left free here, so that a citation means the same in both. What another system does in their place is in
+[backends.md](backends.md), and the stream that carries every drawing is in [stream.md](stream.md).
 
 Each case's failure message names the section it checks. A case whose layer is not present fails with a
 message naming the missing piece and its section, never skips, and never passes because a layer is missing.
@@ -26,10 +25,10 @@ message naming the missing piece and its section, never skips, and never passes 
 - **Rounding.** `div255(x) = (x + 128 + ((x + 128) >> 8)) >> 8`, the exact round-to-nearest of `x / 255` for
   `0 ≤ x ≤ 65025`. `round_half_away(n / d)` rounds a rational to the nearest integer, halves away from zero,
   computed exactly in integers.
-- **Errors** in the kernel interface are negative errno values on the raw return (section 25). Library
+- **Errors** of a system are `breengel_system::Errno` (section 25). Library
   errors are the enums named in each section.
 - **Expectations** come from this document's literal tables and formulas, from independent fixtures whose
-  provenance is recorded here, or from a lower layer whose own cases certify it first (plan §2.5). The code
+  provenance is recorded here, or from a lower layer whose own cases certify it first. The code
   under test never produces its own expectation.
 
 ## 2. Pixels and alpha
@@ -107,7 +106,7 @@ All coordinates and expected pixel sets below stand. Rectangles use `solid`; lin
 and outlined circles, rounded rectangles and gradients use their corresponding profile
 predicate pipelines. Blits use `copy`, `copy_scaled`, `over` or `over_straight`; single pixels
 are one solid instance and clear is a GPU clear. No primitive produces CPU pixels. The closed
-forms and their proofs are `gpu.md` §1.5.1; they implement the tables below without walking an
+forms are derived below; they implement the tables below without walking an
 unclipped path. The midpoint-circle predicate uses the exact integer closed form specified
 there and its eightfold symmetry, so the literal octant table remains its independent oracle.
 
@@ -168,8 +167,7 @@ strictly increasing, so that largest X is unique. Advancing Y changes the expres
 `2Y+1`; decrementing X changes it by `−2X+2`. These are precisely the midpoint walk's
 error increments, retaining equality on the lower side. Induction therefore yields the
 same X for each Y until X<Y. Reflection yields its eight symmetric pixels. Radius zero
-selects the center and negative radii select nothing. This is the clean-room derivation
-in `gpu.md` §1.5.1; the literal table below remains the independent check.
+selects the center and negative radii select nothing. The literal table below is the independent check.
 
 The midpoint circle. For `r ≥ 1` the first octant is walked from `(r, 0)`:
 
@@ -286,7 +284,7 @@ the accumulated rectangle.
 
 `libgfx::work`, `libfont::work` and `libimg::work` each keep an always-on step counter: `reset()` and
 `steps() -> u64`. A step is one iteration of any loop, including iterations that reject or skip, and one call
-of any recursive function (plan §12.3). Allocations are counted by the suite's own global allocator
+of any recursive function. Allocations are counted by the suite's own global allocator
 wrapper, which counts calls and bytes per thread.
 
 | Work | Bound |
@@ -295,7 +293,7 @@ wrapper, which counts calls and bytes per thread.
 | font load | at most `16 × file bytes + 65,536` steps and `2 × file bytes + 64 KiB` allocated |
 | one glyph's outline | compound depth ≤ 8, ≤ 256 components, ≤ 65,535 points and no more than maxp declares (`maxPoints` for a simple glyph, `maxCompositePoints` for a compound after expansion), ≤ `16 × glyph bytes + 8 × P + 4,096` steps for its `P` points after compound expansion, ≤ `64 × points + 64 KiB` allocated |
 | one glyph's flattening | quadratic subdivision depth ≤ 9 (≤ 512 segments per curve), ≤ 65,536 segments per glyph (else `GlyphTooComplex`), ≤ `1,028 × P` steps for `P` points after compound expansion |
-| one glyph's rasterization at `s` px | target ≤ `4s × 4s`; CPU crossings and sort ≤ `E + H × (8E × (3 + ⌈log₂(E + 1)⌉) + 17) + 64` steps; GPU fragment work is the `coverage_spans` formula in `gpu-abi.md`, including its blend copy. The existing allocation bound `H × C + 4C + 48E + 4,096` and admission test against the original total bound 2²⁸ remain; GlyphTooExpensive precedes all crossing, raster and device work | 
+| one glyph's rasterization at `s` px | target ≤ `4s × 4s`; CPU crossings and sort ≤ `E + H × (8E × (3 + ⌈log₂(E + 1)⌉) + 17) + 64` steps; GPU fragment work is the `coverage_spans` formula of `breengel-stream`, including its blend copy. The existing allocation bound `H × C + 4C + 48E + 4,096` and admission test against the original total bound 2²⁸ remain; GlyphTooExpensive precedes all crossing, raster and device work | 
 | inflate | ≤ `4 × output + 16 × input + 1,024 × blocks` steps; 32 KiB window plus ≤ 64 KiB of tables besides the caller's output |
 | image dimensions (BMP, PNG decode and encode) | width and height ≤ 16,384 and `width × height` ≤ 16,777,216, checked before any allocation |
 | PNG decompressed size | rejected at the first byte beyond `rows × (1 + row bytes)` for the image's own dimensions, per pass for Adam7 |
@@ -316,8 +314,8 @@ need no per-run byte equality or per-case byte allowance. A draw must
 actually reach the GPU and stay within its constant instance budget. The same accounting
 guard refuses planted renamed CPU-fill uploads (`cpu-image`), per-pixel solid draws
 (`cpu-instances`), and a passing case's uploaded expected image (`passing-oracle`). A host
-structure check in gpu-raster also refuses the raw mutable-pixel library fixture and forbidden
-`libgfx-ref` consumers, as `gpu.md` §2.4 specifies. Expected/diff image uploads are allowed
+structure check in Breenix also refuses the raw mutable-pixel library fixture and forbidden
+`libgfx-ref` consumers. Expected/diff image uploads are allowed
 only as labeled failure artifacts, never as the passing actual image.
 
 ## 8. Text
@@ -345,7 +343,7 @@ seven rows `0x1F`. Literal glyphs the cases use:
 
 These cells and checks stand, drawn by GPU `bitmap_text`.
 
-`draw_char(fb, ch, x, y, fg)` draws the cell (`Regular`, `Size16`) that `libs/console-font` has for `ch`
+`draw_char(fb, ch, x, y, fg)` draws the cell (`Regular`, `Size16`) that `crates/console-font` has for `ch`
 with its top-left at `(x, y)`, each pixel by the coverage blend (section 2) of `fg` over the pixel already
 there. The font's own cell is the reference (`text/noto-ascii`, named for the font used until December 2026): the
 suite links the same crate and reads the cell directly. The font has printable ASCII, U+00A1 to U+017F, and
@@ -417,18 +415,18 @@ The fixture never multiplies the size or position passed to the text stack.
 `CachedFont::new(font, capacity)` caches GPU-atlas glyphs keyed by `(glyph, size26)` and evicts the least
 recently used entry when full. `CachedFont::with_default_cache(font)` uses the contract's capacity: at most
 256 entries and at most 4 MiB of atlas storage, evicting until both hold. `cache_stats() -> CacheStats { entries,
-bytes, hits, misses }` reports the cache. Under ruling B15 (#2205), the atlas uses
+bytes, hits, misses }` reports the cache. The atlas uses
 B8G8R8A8 render targets: GPU draws write coverage into one channel, and no CPU-rasterized
 coverage is uploaded. R8 remains sample-only. `bytes` counts actual atlas storage,
 four bytes per atlas texel, with rows padded to 256 bytes and the allocation
-rounded up to 4 KiB pages. Thus `text/cache-hit` expects the kernel's real charge, and `text/cache-bound` requires actual storage above 3 MiB and at most
+rounded up to 4 KiB pages. Thus `text/cache-hit` expects the real charge, and `text/cache-bound` requires actual storage above 3 MiB and at most
 4 MiB. Both the entry and actual-storage budgets hold after every insertion; unused
 atlas space is not hidden from accounting. A glyph served from the cache, or evicted
 and rasterized again, is identical to a fresh rasterization.
 
 ### 8.5 Reference fonts and their independent tables
 
-The suite reads the fonts installed at `/usr/share/fonts`. Their SHA-256 pins (`text/fonts-pinned`):
+The suite reads the fonts in `fonts/`. Their SHA-256 pins (`text/fonts-pinned`):
 
 | File | SHA-256 | unitsPerEm | hhea ascender, descender, lineGap | numberOfHMetrics | numGlyphs |
 |---|---|---|---|---|---|
@@ -482,9 +480,7 @@ The tables below were extracted at authoring time with fontTools 4.62.1, a parse
 
 Cases whose expectation is a whole rendered scene with no practical formula (`text/raster-identical`,
 `ttf-glyph`, `ttf-sizes`, `ttf-subpixel`, `compound-transform`, `icons/assets`) compare against a reviewed PNG
-under `docs/suites/frames/breengel/`, rendered by `tools/gfx-refgen` from the same `no_std` code at
-authoring time and recorded in `docs/suites/frames/PROVENANCE.json` with the generator commit, reviewer,
-date and what was checked (plan §7.3). The guest reads them from `/usr/libexec/breenix/share/breengel/frames/`.
+in `crates/suite/frames/`, rendered by `libgfx-ref`, which draws on the CPU. Breenix keeps the record of each review.
 Frames saved from runs never become references.
 
 ## 9. The UI clock and the font watcher
@@ -504,7 +500,7 @@ and falls back to `CLOCK_MONOTONIC` without the variable. The page's first 64 by
 | 36 | `participants: u32` |
 | 40 | reserved, zero |
 
-The participant table that follows is the `ui-testing` effort's (plan §6.3). The provider counts every real
+The participant table that follows is for tests. The provider counts every real
 clock read it makes while a page is set and reports the count as `real_clock_reads` in commit metadata
 (`Meta`, section 17.1).
 
@@ -595,7 +591,7 @@ example has 39), maps exactly as the specification describes. A compressed `hmtx
 last long metric the last advance and their own left side bearings. The individual `font-parser` cases
 build their fonts in the suite from literal tables and require rejection (any `FontError`) of each defect
 and correct parsing of each valid variant; `corpus` requires each of its 64 files to give its documented
-error. The corpus lives at `/usr/libexec/breenix/share/breengel/fonts-corpus/`, with `index.txt` naming each
+error. The corpus lives at `testdata/breengel/fonts-corpus/`, with `index.txt` naming each
 file's error.
 
 ## 11. Inflate and zlib (`libimg::inflate`)
@@ -621,7 +617,7 @@ file's error.
   (CINFO > 7) are `BadZlibHeader`, `PresetDictionary`, `BadMethod` and `WindowTooLarge`; a wrong Adler-32 is
   `Adler32Mismatch`.
 - **Fixtures** (`inflate/independent-fixtures`): twelve streams made at authoring time by an independent
-  encoder, with the bytes it recorded, under `/usr/libexec/breenix/share/breengel/inflate/`.
+  encoder, with the bytes it recorded, under `testdata/breengel/inflate/`.
 
 ## 12. BMP (`libimg::bmp`)
 
@@ -676,9 +672,9 @@ file's error.
   CRCs. Encoding the same image twice gives identical bytes. Images past the dimension limits are refused
   with `TooLarge`.
 - **Fixtures**: the public PngSuite images, with the pixels an independent decoder recorded at authoring
-  time, under `/usr/libexec/breenix/share/breengel/png/`; `png-decode/from-disk` reads `pinned.png` there.
+  time, in `testdata/breengel/png/`; `png-decode/from-disk` reads `pinned.png` from a file.
 
-The image error clarifications follow the operator's 2026-10-15 review-fix brief:
+Why some errors are as they are:
 `Vec<u8>` cannot express the required `TooLarge`, hence the `Result` encoding signature;
 PNG §11.3.1.1 specifies sample-depth tRNS masking, §§11.2.4 and 13.1 distinguish the
 end of the datastream and unexpected EOF, and §13.1 permits ignoring invalid ancillary
@@ -697,7 +693,7 @@ uses those TrueType advances. Bitmap-font APIs and their independent text cases 
 ### 14.1 The theme
 
 The colors of the toolkit and the apps, and the sizes a look may change, are fields of `Theme`
-(`libs/libbui/src/theme.rs`). It has three looks: `Theme::current()`, the product's; `Theme::fixture()`, for tests of
+(`crates/libbui/src/theme.rs`). It has three looks: `Theme::current()`, the product's; `Theme::fixture()`, for tests of
 drawing primitives; and `Theme::alt()`, a light look unlike the product's. `look=` in `bwm.conf` names the one bwm and
 Breengel's windows use, `current` by default, and `Theme::active()` returns it.
 
@@ -807,7 +803,7 @@ its label in `text_secondary`, its background unchanged, and reports no events.
   takes that kind, and any other ending is refused. A name with a slash is a path from the folder shown. A
   name already in the folder asks before replacing, with Cancel as the default answer. The app's
   `PickerSource` reads and makes folders off the drawing thread. Its host tests are
-  `libs/libbui/tests/picker.rs`; section 14.2's redraw check presses its Cancel button.
+  `crates/libbui/tests/picker.rs`; section 14.2's redraw check presses its Cancel button.
 
 ## 16. Icons (`libicon`)
 
@@ -880,482 +876,13 @@ HoverIn, Hovering, Pressed and Clicked. Each icon is size 48, centered at
 - Pressed: 251,000 µs of hover, a 1,000 µs press edge with the button held, then 50,000 µs held.
 - Clicked: the Pressed schedule, a 1,000 µs release edge, then 120,000 µs of hover.
 
-`tools/gfx-refgen` renders this literal scene for review; the guest drives its own copy of these input
+Breenix's `tools/gfx-refgen` renders this literal scene for review; the suite drives its own copy of these input
 schedules and compares every pixel of its own rendering against the reviewed file. Icons are procedural drawings; no external
-icon asset is used. The reference's redistribution license and review are recorded in the frame provenance.
+icon asset is used.
 
-## 17. The window interface, version 2
+## 17 and 18. Breenix's window system call and compositor
 
-### 17.1 The system call
-
-`window(op: u32, arg: *mut u8, len: usize) -> isize` is system call **414** on both architectures. `arg`
-points to the operation's argument structure and `len` must equal its size, else EINVAL. Structures are
-`repr(C)`, little-endian, at the literal offsets below; fields marked *out* are written by the kernel, and
-every reserved field must be zero on input (EINVAL otherwise). The return is a non-negative value or a
-negative errno (section 25). Op 0 (`VERSION`, `arg` null, `len` 0) returns **2**. An unknown op is EINVAL
-(`isolation/unknown-op`). The interface is identical on ARM64 and x86-64; nothing in it is compiled for one
-architecture only.
-
-`Rect` is `{ x: i32 @0, y: i32 @4, w: i32 @8, h: i32 @12 }` (16 bytes).
-
-| Op | Name | Argument (size) | Returns | Errors besides EFAULT and the authority table |
-|---|---|---|---|---|
-| 0 | `VERSION` | none (0) | 2 | — |
-| 1 | `CREATE` | `Create` (64) | 0 | EINVAL size or buffer count; EAGAIN past the window limit; ENOMEM against `RLIMIT_AS` |
-| 2 | `DESTROY` | `WinId` (8) | 0 | ENOENT stale id |
-| 3 | `REGISTER` | `Title` (24) | 0 | EINVAL title; ENOENT |
-| 4 | `SET_TITLE` | `Title` (24) | 0 | EINVAL title; ENOENT |
-| 5 | `LIST` | `List` (16) | registered entries visible to the caller under section 17.4 | — |
-| 6 | `ACQUIRE` | `Acquire` (296) | 0 | EINVAL, ETIMEDOUT, EINTR, ENOENT, ENOMEM replay resources, ENODEV unavailable core, EIO replay/render or one-shot late failure, ESTALE buffers a device reset took |
-| 7 | `COMMIT` | `Commit` (304) | 0 | EBUSY double commit; EINVAL buffer or damage; ENOENT; EIO already-failed render; EINTR publication-order wait |
-| 8 | `COMMIT_NO_CHANGE` | `NoChange` (32) | 0 | ENOENT; EINTR pending-publication wait |
-| 9 | `RESIZE` | `Resize` (48) | 0 | EINVAL size; ENOMEM; ENOENT; EINTR, with no `ResizeFailed`; EIO, ESTALE copying the old front |
-| 10 | `READ_EVENTS` | `ReadEvents` (40) | events copied | ETIMEDOUT, EINTR, ENOENT |
-| 11 | `WRITE_EVENTS` | `WriteEvents` (24) | events queued | EINVAL type or length; ENOENT |
-| 12 | `EVENT_FD` | `WinId` (8) | a descriptor; window 0, for the compositor, the scene descriptor (section 19.2) | ENOENT, EMFILE |
-| 13 | `SET_GEOMETRY` | `Geometry` (24) | 0 | ENOENT |
-| 14 | retired `MAP_COMMITTED` | `MapBuffers` (40) | ENOSYS | after size validation, including a stale id |
-| 15 | `CAPTURE` | `Capture` (56) | 0 | EINVAL short destination; ENOENT; EINTR pending-publication wait; EIO failed pending publication |
-| 16 | `MAP_TREE` | `MapTree` (24) | 0 | ENOENT |
-| 17 | `CLAIM_COMPOSITOR` | `Claim` (16) | 0 | EBUSY while a claim lives |
-| 18 | `RELEASE_COMPOSITOR` | none (0) | 0 | — |
-| 19 | `COMPOSITE` | `CompositeSubmit` (112) | 0 | EPERM, ENOENT, EINTR, EIO, EAGAIN, ENOMEM, EBUSY, ENODEV, EINVAL, EDQUOT; ESTALE; detailed effects in gpu-abi.md B13 |
-| 20 | `COMPOSITE_RECORD` | `RecordQuery` (24) | 0 | ENOENT serial no longer kept; EINVAL short length |
-| 21 | retired `MAP_COMPOSITOR_TEXTURE` | `MapTree` (24) | ENOSYS | after size validation |
-| 22 | `SCANOUT_READBACK` | `Readback` (48) | 0 | EPERM, EINVAL, ENOMEM, ENODEV, EINTR, EAGAIN pending composition, EIO reason 1–12 |
-| 23 | `SET_CURSOR` | `Cursor` (16) | 0 | EINVAL shape |
-| 24 | `HOLD_EVIDENCE` | `WinId` (8) | 0 | EBUSY another holder; ENOENT |
-| 25 | `READ_REMNANT` | `Capture` (56) | 0 | ENOENT |
-| 26 | `RELEASE_REMNANT` | `WinId` (8) | 0 | ENOENT |
-| 27 | `GIVE_DISPLAY` | `Give` (8) | 0 | EPERM, EINVAL, ESRCH, EBUSY, ENODEV, ENOMEM, EINTR, EIO; core custody rules in section 18 |
-| 28 | `READ_META` | `MetaQuery` (24) | 0 | ENOENT |
-| 29 | `COMPOSITE_SNAPSHOT` | `SceneSnapshot` (96) | 0 | EPERM, EINVAL, EBUSY, EAGAIN pending render, ENOMEM, ENODEV, EIO, ESTALE lost context |
-| 32 | `HIT_TEST` | `HitTest` (32) | 0 | EPERM, EINVAL flags or reserved |
-| 33 | `MAP_TREE_READERS` | `MapTree` (24) | 0 | owner only; EPERM, ENOENT, ENOMEM, EFAULT |
-| 34 | `CAPTURE_TREE` | `Capture` (56) | 0 | EINVAL missing or short tree destination; ENOENT; EINTR pending-publication wait; EIO failed pending publication |
-| 35 | `FRAME_STAGE` | `FrameStage` (24) | 0 | owner only; EPERM, ENOENT; EINVAL stage or reserved |
-| 36 | `PRESENTATION_FD` | `WinId` (8), id must be 0 | completion descriptor (section 20.1) | EPERM, EINVAL, ENOMEM, EMFILE |
-
-`FrameStage` is `{ id: u64, frame: u64, stage: u32, reserved: u32 }` at offsets
-0, 8, 16 and 20. `FRAME_STAGE` accepts an owner-supplied frame identity and stage
-0 through 6 (begin, acquired, tab draw finished, terminal render finished, tree
-built, present begin, present end); `reserved` must be zero. Terminal records stages 1 through 4,
-the parts of a frame that are its own; `breengel::app` acquires and presents. It only records
-observations in the existing bounded window-pipeline ring, without waking the
-compositor, changing a watermark or advancing a frame. It is available in
-production and has no per-boot enable switch. Diagnostic failure does not change
-an application's rendering verdict.
-
-Pipeline rows 20 through 26 contain window, frame, cumulative calling-thread CPU
-nanoseconds (or `u64::MAX` if unavailable), and monotonic timestamp. Stage 44
-contains window, frame, sampling CPU, timestamp. A nonblocking scheduler snapshot
-adds rows 27 through 34 for CPU 0 through 7 queue lengths and rows 35 through 42
-for their current thread identities, with the same window, frame and timestamp;
-43 records an unavailable snapshot instead of reporting an empty queue. These are
-boundary samples, not a context-switch trace. Rows 45 and 46 contain window,
-accepted commit, processed watermark and timestamp at pending-render acceptance
-and the observed seal decision, respectively; stage 14 remains actual front
-publication. Acceptance-to-decision includes the time until a publication caller
-observes device completion. Failed seals also get a decision row and do not get
-a front-publication row. The launcher retains these records only on failure
-using its existing entry-time pipeline capture.
-
-`MAP_TREE_READERS` maps a window's reader-status page read-only for its owner, with
-`MapTree.addr` and `len` reporting the mapping. Offset 0 is `TreeReaderState.readers`, an
-aligned atomic u64; userspace loads it with acquire ordering. This operation does not attach a
-reader or change the scene. Each successful `MAP_TREE` attaches one reader until the last
-piece of that mapping is unmapped, replaced, or released by exec or process exit. Splits
-share one attachment; window mappings are not inherited by fork. Failed mapping or output
-copy releases the attachment. The counter storage outlives the window while mappings remain.
-The interface and lifetime rules are shared by x86-64 and ARM64.
-
-BreenGL maps the status page once when constructing `Window`. `set_tree` replaces semantic
-state without encoding it. At a pixel commit, a nonzero reader count causes one tree
-serialization into the acquired buffer's tree page, before the kernel seals tree and pixels.
-Each successful serialization increments the cumulative `Meta.tree_serializations`, including
-an encoding done before a subsequently refused commit. A count of 0 skips encoding. Metadata-only
-`commit_no_change` preserves the tree and count. `write_tree` remains the raw, pre-encoded
-page writer used by capture fixtures; it does not invoke the semantic serializer.
-
-Argument structures (offsets in bytes):
-
-- `HitTest`: `x: i32 @0`, `y: i32 @4`, *out* `id: u64 @8`, *out* `scene_version: u64 @16`, `flags: u32 @24` and reserved `@28` (both must be 0). Root or the compositor may query. The result is the registered, visible, non-minimized window with greatest `(z, id)` containing the point; right and bottom edges are exclusive. An id of 0 means no hit. The version changes when a registered window appears, leaves, or changes x, y, z, VISIBLE or MINIMIZED, and is also returned by compositor status.
-- `CompositorStatus.scene_version` now reports that same geometry version, rather than the present-change counter. Present-only updates do not advance it; presentation progress remains available in `presented` and `composites`.
-
-- `WinId`: `id: u64 @0`.
-- `Create`: `width: u32 @0`, `height: u32 @4`, `buffers: u32 @8` (2 or 3), `tree_kib: u32 @12` (0 means 64;
-  at most 1,024; the kernel rounds it up to whole 4 KiB pages, so no two buffers share a tree page, and writes
-  the size it used back), *out* `id: u64 @16`, *out* `stride: u32 @24`, reserved `@28`, *out*
-  `buffer: [u64; 3] @32` (the owner's GPU target handle for each buffer, 0 past `buffers`), *out* `tree: u64 @56` (the
-  first tree page; buffer `i`'s page is `tree + i × tree_kib × 1024`, with the `tree_kib` written back).
-- `Title`: `id: u64 @0`, `ptr: u64 @8`, `len: u32 @16`, reserved `@20`.
-- `List`: `ptr: u64 @0` (an array of `WinInfo`), `capacity: u32 @8`, reserved `@12`.
-- `WinInfo` (128): `id: u64 @0`, `owner: u32 @8` (pid), `flags: u32 @12` (bit 0 registered, 1 visible,
-  2 minimized, 3 focused, 4 covered), `width: u32 @16`, `height: u32 @20`, `x: i32 @24`, `y: i32 @28`, `z: u32 @32`,
-  `title_len: u32 @36`, `title: [u8; 64] @40`, `commit_id: u64 @104`, `pixel_gen: u64 @112`,
-  `backend: u32 @120`, `owner_uid: u32 @124` (the owner's effective uid when the list was taken,
-  `u32::MAX` if the owner has exited).
-- `Acquire`: `id: u64 @0`, `timeout_ns: u64 @8` (`u64::MAX` waits forever), *out* `buffer: u32 @16`,
-  *out* `replay_full: u32 @20`, *out* `base: u64 @24` (0 for none), *out* `replay_count: u32 @32`,
-  reserved `@36`, *out* `replay: [Rect; 16] @40`.
-- `Commit`: `id: u64 @0`, `buffer: u32 @8`, `damage_count: u32 @12` (at most 16), `damage: [Rect; 16] @16`,
-  `meta: u64 @272` (pointer to `Meta`), `meta_len: u32 @280`, reserved `@284`, *out* `commit_id: u64 @288`,
-  *out* `pixel_gen: u64 @296`.
-- `NoChange`: `id: u64 @0`, `meta: u64 @8`, `meta_len: u32 @16`, reserved `@20`, *out* `commit_id: u64 @24`.
-- `Meta` (128): `processed_serial: u64 @0`, `epoch: u64 @8`, `ui_time_ms: u64 @16`,
-  `layout_version: u64 @24`, `real_clock_reads: u64 @32`, `tree_serializations: u64 @40`,
-  `rejected_count: u32 @48`, reserved `@52`, `rejected: [u64; 8] @56`, `flags: u32 @120`, reserved `@124`.
-- `Resize`: `id: u64 @0`, `width: u32 @8`, `height: u32 @12`, *out* `stride: u32 @16`, reserved `@20`,
-  *out* `buffer: [u64; 3] @24`.
-- `ReadEvents`: `id: u64 @0`, `ptr: u64 @8`, `capacity: u32 @16`, `flags: u32 @20` (bit 0 block),
-  `timeout_ns: u64 @24`, *out* `lost: u64 @32`.
-- `WriteEvents`: `id: u64 @0`, `ptr: u64 @8`, `count: u32 @16`, reserved `@20`.
-- `Geometry`: `id: u64 @0`, `x: i32 @8`, `y: i32 @12`, `z: u32 @16`, `flags: u32 @20` (bit 0 visible,
-  bit 1 minimized, bit 2 focused, bit 3 covered: other windows, the app bar, or the screen's edges
-  hide all of the client). Covered changes no frame, and does not advance the scene version.
-- `MapBuffers`: `id: u64 @0`, *out* `buffer: [u64; 3] @8`, *out* `stride: u32 @32`, reserved `@36`.
-- `Capture`: `id: u64 @0`, `dst: u64 @8`, `dst_len: u64 @16`, `tree_dst: u64 @24` (0 for none),
-  `tree_len: u64 @32`, *out* `commit_id: u64 @40`, *out* `width: u32 @48`, *out* `height: u32 @52`. Pixels are
-  copied as BGRX rows of `width × 4` bytes.
-- `MapTree`: `id: u64 @0`, *out* `addr: u64 @8`, *out* `len: u64 @16`.
-- `Claim`: `flags: u32 @0`, reserved `@4`, *out* `epoch: u64 @8`. Flags 0 retain full
-  renderer preparation; bit 31 plus a nonempty GPU rendering-pipeline mask selects explicit
-  preparation for the reserved context (`gpu-abi.md`, `CONTEXT_CREATE`). The subsequent
-  context creation must request that same set to reuse the reservation. Invalid masks are EINVAL.
-- `SceneSnapshot` (96): in `context:u64 @0`, `windows:u64 @8`, `window_capacity:u32 @16`,
-  out `window_count:u32 @20`; in `damage:u64 @24`, `damage_capacity:u32 @32`, out `damage_count:u32 @36`,
-  `snapshot:u64 @40`, `width:u32 @48`, `height:u32 @52`, `scale:u32 @56`, `flags:u32 @60`,
-  `Cursor @64`, `claim_epoch:u64 @80`, `owner_sequence:u64 @88`. Flags bit 0 means full initial/recovery scene.
-- `SceneWindow` (80): `id:u64 @0`, `sample:u64 @8` (0 for never-published opaque black),
-  `commit_id:u64 @16`, `pixel_gen:u64 @24`, `render_fence:u64 @32` (native, no WAIT authority),
-  `target_generation:u64 @40`, `x:i32 @48`, `y:i32 @52`, `width:u32 @56`, `height:u32 @60`,
-  `z:u32 @64`, `stride:u32 @68`, `format:u32 @72` (0 B8G8R8A8), reserved u32 @76.
-- `CompositeSubmit` (112): in `snapshot:u64 @0`, `target:u64 @8`, `stream:u64 @16`, `length:u64 @24`, 
-  `flags:u32 @32` (0 submit, 1 cancel), reserved u32 @36; out `serial:u64 @40`, `pixels:u64 @48`,
-  `render_fence:u64 @56`, `present_fence:u64 @64`, `estimate:u64 @72`, `error_index:u32 @80`,
-  `error:u32 @84`, `reason:u32 @88`, `fence_status:u32 @92`, `answer:u32 @96`, `phase:u32 @100`
-  (0 admission, 1 render, 2 present); in `scene_target:u64 @104`.
-  Render/present are context fences accepted by WAIT; per-window native fences are different identities.
-  All output/reserved fields start zero. The full argument/error/consumption rules are normative in
-  [gpu-abi.md, Window front handoff](gpu-abi.md#window-front-handoff-b13-syscall-414-version-2).
-  Window VERSION remains 2 for this coordinated unlanded-v2 change: old op-19 length 24 is EINVAL,
-  never a compatibility request; ops above 29 are EINVAL. Syscall 416 stays VERSION 1, ops 0–13 unchanged.
-- `RecordQuery`: `serial: u64 @0`, `ptr: u64 @8` (a `CompositeRecord`), `len: u32 @16`, reserved `@20`.
-- `Readback`: `dst: u64 @0`, `dst_len: u64 @8`, `record: u64 @16` (an `ObservationRecord`),
-  `record_len: u32 @24` (1,024), reserved `@28`, *out* `serial: u64 @32`, *out* `reason:u32 @40`, reserved u32 `@44`.
-- `Cursor`: `shape: u32 @0` (0 arrow, 1 to 4 the resize shapes, 5 hidden; 6 text
-  and 7 hand are bwm's own to draw, and refused here), `visible: u32 @4`, `x: i32 @8`,
-  `y: i32 @12`.
-- `Give`: `pid: u32 @0`, reserved `@4`.
-- `MetaQuery`: `id: u64 @0`, `meta: u64 @8` (pointer to a `Meta` the kernel fills), *out* `commit_id: u64 @16` (the
-  newest commit, `COMMIT` or `COMMIT_NO_CHANGE`, whose metadata it is; 0 before the first).
-
-The compositor status text also appends a scheduling record for the latest GPU composite:
-`pacing_serial`, `presentation_ns`, `period_ns`, `prepare_ns`, and `accept_lead_ns`.
-The serial associates the record with the completed COMPOSITE. Times use monotonic nanoseconds;
-`prepare_ns` runs from shared COMPOSITE entry through presentation acceptance. A periodic device
-reports its programmed period and the conservative lead from its measured acceptance boundary to
-presentation. Completion-driven VirGL and SVGA report period and lead as 0. These are scheduling
-inputs, separate from progress acknowledgment; the binary `CompositorStatus` layout is unchanged.
-Bwm adds userspace preparation and uses a recent maximum cost when bounding an input-response hold.
-Application-frame gaps do not define the device period.
-
-### 17.2 Ids, limits and lifetime
-
-- Window ids, commit ids, composite serials and input serials are 64-bit, start at 1 and are never reused
-  within a boot. Every live window operation on a destroyed id is ENOENT, including GPU
-  ACQUIRE without publishing a buffer. Retired ops 14/21 remain ENOSYS: they no longer resolve ids.
-- A window is 1 to 8,192 pixels on each side (EINVAL outside). A title is valid UTF-8 of at most 64 bytes
-  (EINVAL otherwise) and is stored and listed byte for byte. A process may own at most 16 windows; the
-  seventeenth `CREATE` is EAGAIN and leaves the first sixteen unaffected.
-- A new window's buffers are all zero. `LIST` reports registered windows only; `DESTROY` removes a window 
-  from the listing, revokes the owner's GPU buffer handles and unmaps its tree pages. Target
-  backing remains held until the last holder and device unref finish.
-- Guest buffer backing counts against the owner's `RLIMIT_AS`, device resources against the 
-  GPU quota; mapped tree pages remain separately charged. `COUNTERS` reports GPU resources
-  and backing exactly. `CREATE`, `REGISTER` and `RESIZE` each have one
-  commit point; a failure before it, at any allocation step, leaves the registry, every mapping and the
-  accounting exactly as before. A failed `RESIZE` leaves the old buffers intact.
-- GPU handles and contexts are not inherited across `fork`, nor are the tree mappings, so a
-  child has neither GPU handle authority nor window authority. A process's windows are destroyed at `exec` and at exit.
-- Breengel's `Window` destroys its window on `Drop`, and `Window::new` destroys the window it created when
-  registration fails.
-
-### 17.3 The commit protocol
-
-Plan §3.1 is the contract, transcribed here.
-
-A window has two buffers, or three on request, each width × height × 4 BGRX bytes.
-A buffer is free, acquired, pending (sealed candidate), published front (immutable), or retired
-(replaced but still read by sampling/capture/replay). Published and accepted commits are distinct. Non-empty damage starts a strictly increasing
-pixel_gen; damage is at most 16 rectangles covering every differing pixel. The validator
-refuses later writes to pending/front/retired targets, and committed tree pages are read-only
-(writes raise SIGSEGV).
-
-Keep the existing 304-byte COMMIT layout. The client supplies a buffer index, damage and Meta, **not a fence value it could forge**. Under the same GPU admission lock that seals writes, capture that target's last **accepted** write and its internal outstanding-writer dependencies. This includes an admitted submission whose translation/send is not finished; assign its fence/identity at admission and retain it until published. Looking only at `Resource.last`, or at an empty completed-writer list, is incorrect.
-
-The window layer needs a pending candidate alongside the last successfully published front:
-
-1. Validate/acquire the commit gate, retain the candidate and previous front, seal the candidate against every writing entry point, protect its tree page, and snapshot damage/Meta and accepted render dependencies atomically with that seal. An already accepted writer may finish. No later writer may enter. 
-2. If the render has already failed, return EIO without changing the published front, Meta, damage log or successful publication. The owner must fully redraw an invalid target before trying again. The core's ordinary failed-target recovery rule remains. 
-3. If the render is pending, COMMIT returns acceptance with its reserved commit_id/pixel_gen. It does not wait for the compositor. The candidate is pending and immutable; the previous published front remains held. A presentation attempt including that window returns EAGAIN without changing the binding. This is required by `windows/commit-waits-render`: its depth-four fault cannot be released until after COMMIT has returned.
-4. When all accepted writer dependencies are complete and the candidate is valid with its recorded final render successful, publish its front/tree/Meta/damage in one window transaction. Now retire the previous front. Different device contexts have no implied order; the kernel must establish readiness on the CPU before sending sampling commands. WAIT on just one foreign context's last fence is insufficient when other accepted writers remain. 
-5. On a late render failure, reject the pending publication, retain the previous front/tree/Meta, queue EIO for the client's next ACQUIRE, and wake it. The client can also observe the genuine EIO through WAIT on its own render fence. There is no asynchronous success event invented in WindowEvent's 320-byte layout. ACQUIRE delivers the failure once without handing out a buffer; a retry can acquire a safely reusable buffer. A failed or hung candidate is not reusable until actual access ends.
-
-Maintain a monotonic **accepted-commit** sequence: each accepted COMMIT/NO_CHANGE increments it by one; a late-rejected number is never reused. LIST/READ_META expose only successfully published metadata, so may skip a rejected reservation. CAPTURE identifies only a successfully published generation. A synchronous refusal consumes no accepted id. An earlier acceptance return is never retroactively changed to EIO. 
-
-Serialize publication order while one candidate is pending. Another COMMIT or NO_CHANGE can wait, killably, for that render decision; it does not overtake it or wait for display composition. Ordinary successful commits retain their exact +1 behavior. No compositor, including no display owner, is needed for publication or recycling. The no-compositor 250 ms case remains measured as written; rendering stalls are governed by the existing render watchdog, not used as an excuse to wait for composition.
-
-NO_CHANGE retains its 32-byte layout, pixel generation and empty damage. It updates published metadata without new drawing or a sampling hold. A completed frame of the same pixel generation satisfies that later metadata commit's presentation requirement; observation records remain honest about the actual commit sampled, rather than rewriting history.
-
-`CAPTURE_TREE` uses the same authority and pending-publication decision as `CAPTURE`. It requires a nonzero tree destination large enough for one tree page, pins the published front's tree page while copying it, and returns its commit id (zero when there is no front). It ignores the pixel destination and dimensions, takes no pixel buffer pin, and performs no device read. The other `Capture` output fields are unchanged.
-
-A CAPTURE begun while a candidate is pending waits killably for that render decision, then captures the newly published generation or returns EIO for its failed publication; a later CAPTURE after rejection sees the retained previous front. It never copies pending/partially rendered pixels. Existing CAPTURE/tree-output validation, authority, ENOENT-at-start and pinned whole-generation behavior remain in force. 
-
-- **Bases and the damage log.** A buffer's base is the commit id whose pixels it holds: the id it was last
-  committed under, the commit `ACQUIRE` last replayed it to, or none (new, or reallocated by a resize). The
-  kernel keeps the damage of each window's last 8 commits.
-- **`ACQUIRE` replays in the kernel.** Under the window's commit lock it reads the newest front *F* and takes 
-  a replay pin on *F*'s buffer, and computes the replay set: the union of the damage of every commit after the
-  acquired buffer's base up to *F* (its bounding rectangle when that needs more than 16 rectangles), or the
-  whole window (`replay_full = 1`) when the base is none or a commit in that range has left the damage log.
-  It drops the lock, issues GPU region copies of the replay set from *F* into the acquired
-  target, waits for their fences, drops the pin, sets the buffer's
-  base to *F*'s commit id and returns the buffer, its base and the set. The returned buffer equals exactly the
-  committed generation its base names. Nothing is copied when the window has no front or the base is already
-  *F*. With no free buffer `ACQUIRE` blocks until a release, the timeout (ETIMEDOUT), a signal (EINTR) or the
-  window's destruction (ENOENT). Neither Breengel nor a raw client copies replay data in userspace.
-- **Stale commits.** Committing a buffer whose base is older than the current front is accepted: the frame is
-  that buffer's whole content, and the kernel widens its damage by the damage of every commit after its base
-  up to the previous front, or to the whole window when that history is not available.
-- A buffer can be committed once per acquire; a second commit is EBUSY. Two threads of the owner may commit
-  concurrently; the kernel serializes them and their commit ids show the order.
-- A commit never waits for composition: with no compositor it succeeds within 250 ms, and the frame is
-  composed once a compositor claims.
-- `COMMIT_NO_CHANGE(meta)` publishes metadata against the current front's pixels: a new `commit_id`, the same
-  `pixel_gen`, empty damage, and no composite of its own.
-- **Captures** (`CAPTURE`) device-read back the pinned published client target,
-  retaining it through the transfer fence and the call's copies. A
-  resize or destroy during a capture retires the buffer and frees it after the copy, so a capture returns a
-  whole committed generation, or ENOENT when the window was destroyed before the copy began. With a tree
-  destination, `CAPTURE` copies the same buffer's tree page under the same pin and returns the one commit id
-  both belong to; until that copy ends, `ACQUIRE` does not hand out the buffer at that tree page's index, even
-  when a resize has replaced the buffer the capture pinned. SCANOUT_READBACK instead
-  pins the completed composed scanout binding (section 20).
-- **No pins between system calls.** Snapshot metadata holds no pixel/tree backing and never prevents 
-  ACQUIRE. Sampling, replay and capture pins exist only inside their synchronous calls and the
-  device work they submit. With two buffers ACQUIRE may wait for one admitted composite and capture;
-  it never returns an in-use buffer, adds a third, or falls back to a CPU copy. Timeout zero with no
-  free buffer is ETIMEDOUT. The complete ACQUIRE errors are EINVAL, EFAULT, EPERM, ENOENT,
-  ETIMEDOUT, EINTR, ENOMEM (replay resources), ENODEV (core unavailable), EIO (failed replay or
-  render, or the one-shot late failure), and ESTALE. No failure publishes an output buffer.
-- **Lost graphics.** A replay runs in a context that the kernel makes for the owner. When the watchdog
-  gives that context up, the `ACQUIRE` returns EIO, and the next one replays in a new context. After a
-  device reset the pixels of every buffer are gone: a window that had a front has none, is composed as if
-  it had never committed, and gets a `ResizeRequested` with its own size; its `ACQUIRE` returns ESTALE
-  until `RESIZE` has made new buffers (`docs/gui/gpu-abi.md`, "A lost context").
-- **Remnants.** A root process registered with `HOLD_EVIDENCE` as a window's evidence holder keeps, when the
-  owner exits or crashes, the window's last front and tree page as a read-only remnant: outside the dead
-  owner's pool, counted against the holder's `RLIMIT_AS`, at most 16 per holder, read with `READ_REMNANT` and
-  freed by `RELEASE_REMNANT` or the holder's exit. Nothing is retained while the owner lives.
-
-### 17.4 Authority
-
-Principals: the **owner** (by kernel identity, never by PID number, so PID reuse grants nothing), the
-**compositor** (the holder of the current claim), **root** (uid 0) and an **unrelated** process.
-
-| Operation | Owner | Compositor | Root, not compositor | Unrelated |
-|---|---|---|---|---|
-| `LIST` | windows whose owner has the caller's effective uid | registered registry | registered registry | windows whose owner has the caller's effective uid |
-| `CREATE`, `REGISTER`, `SET_TITLE` | yes | — | — | — |
-| `ACQUIRE`, `COMMIT`, `COMMIT_NO_CHANGE`, `DESTROY` | yes | EPERM | EPERM | EPERM |
-| `RESIZE` | yes | EPERM (it asks with a `ResizeRequested` event, section 19.2) | EPERM | EPERM |
-| `READ_EVENTS`, `EVENT_FD` | yes | `EVENT_FD` of window 0 only | — | EPERM |
-| `WRITE_EVENTS`, `SET_GEOMETRY` | EPERM | yes | EPERM | EPERM |
-| retired `MAP_COMMITTED`, `MAP_COMPOSITOR_TEXTURE` | ENOSYS | ENOSYS | ENOSYS | ENOSYS |
-| `CAPTURE`, `CAPTURE_TREE`, `MAP_TREE`, `READ_META` | yes | yes | yes | EPERM |
-| `MAP_TREE_READERS` | yes | no | no | EPERM |
-| `COMPOSITE_SNAPSHOT`, `COMPOSITE` | — | only while also current display owner | EPERM | EPERM |
-| `COMPOSITE_RECORD` | — | yes | yes (read only) | EPERM |
-| `SET_CURSOR` | — | yes | EPERM | EPERM |
-| `CLAIM_COMPOSITOR` | — | — | yes if no live claim, else EBUSY | EPERM, except the owner of `/dev/seat0`, who claims as root does |
-| `SCANOUT_READBACK`, `PRESENTATION_FD` | — | yes | yes | EPERM |
-| `HOLD_EVIDENCE`, `READ_REMNANT`, `RELEASE_REMNANT` | EPERM | EPERM | yes (EBUSY if another holder) | EPERM |
-
-`LIST` filters both its output and its returned count by the window owner's current effective uid.
-The holder of the compositor claim and root see the registered registry. A different user sees neither
-the window's entry nor its contribution to the count, including a zero-capacity sizing query.
-This grants no authority to write events, set geometry or send a resize request: those remain compositor
-operations, and the owner answers a compositor's `ResizeRequested` event through `RESIZE`.
-
-### 17.5 Pointers, errors and quiet failure
-
-- Every op copies through `copy_from_user` and `copy_to_user`. A range that overflows, is unmapped, crosses 
-  into an unmapped page or is read-only for output is EFAULT, and an op that fails with EFAULT has no side
-  effect for preflight failures: copies in finish before state changes, output ranges are preflighted.
-  For COMPOSITE, a concurrent unmap after sending GPU work is the explicit exception: return EFAULT
-  without successful acknowledgement, retain DMA holds and damage, and force full next-frame repair.
-  A pre-existing unmapped/read-only descriptor or output still sends no work and consumes no frame. A read of events
-  into a bad buffer consumes no event. An output landing in a copy-on-write page after `fork` lands only in
-  the caller's copy.
-- No window op writes to the serial log or any kernel output on any path (section 22).
-- Destroying a window while another thread commits it ends with exactly one of the two outcomes and no fault.
-- A blocked `ACQUIRE` or blocking `READ_EVENTS` returns within 250 ms of a SIGKILL, a destroy or a compositor
-  death. A blocking `READ_EVENTS` that began while a compositor held the claim, on any window, returns 0 events
-  when that claim ends (its holder's death or release) with no event queued. A timed wait returns no earlier
-  than its timeout and no later than the timeout plus 100 ms.
-
-### 17.6 Retired operations
-
-On ARM64, system calls 410 (`fb_info`), 411 (`fb_draw`, including FLUSH and
-FLUSH_BATCH), 412 (`fb_mmap`) and the version-1 drawing/window operations are retired
-under B42 and return ENOSYS. x86-64 keeps syscalls 410–412 and its framebuffer console
-path until it has a GPU core. V2 MAP_COMMITTED/MAP_COMPOSITOR_TEXTURE remain retired
-ENOSYS. The ARM64 wait-stress program and init gate retire with their v1 subject.
-The compositor's keyboard state, once version 1's ops 26 (modifiers) and 31
-(the latched Super presses), is the 8-byte form of `get_mouse_pos` (413): `[modifiers, super_taps]` as
-`u32`s, where the 16-byte form is the pointer's `[x, y, buttons, scroll]`; any other length is EINVAL.
-
-## 18. Compositor, composition and the display
-
-- **Claims and epochs.** `CLAIM_COMPOSITOR` gives root, or the owner of the console seat `/dev/seat0`,
-  the compositor role with an epoch that increases at every claim; a second claim while one lives is
-  EBUSY; any other uid is EPERM. When root assigns the seat again, a claim held by a process that is not
-  root ends at once, as `RELEASE_COMPOSITOR` would end it. What a holder that is not root took through
-  the claim ends with it, however the claim ends: its read-only `MAP_TREE` mappings of windows it does not
-  own lose their pages, and a later read of them raises SIGBUS; its `PRESENTATION_FD` descriptors refuse a
-  read with EPERM and poll as POLLHUP. Mappings and descriptors that root, or a window's owner, made are
-  unaffected. When the holder dies or releases,
-  the role can be claimed again with a higher epoch. Windows outlive the compositor with their last geometry,
-  stacking and visibility. Each claim delivers `CompositorChanged { epoch }` to every window (section 19).
-- **Composition.** `COMPOSITE` composes every visible window at its geometry, in increasing `(z, window_id)` (later over 
-  earlier), over black, by the current owner+claimant in userspace on the GPU core onto the persistent scene target, clipped at its edges, exactly: each output pixel
-  is the topmost visible window's committed pixel there, or black. It processes exactly the pixels of the
-  damage union since the previous composite, and the full screen the first time; the frame equals a full
-  recomposition. At most one composite per window is in flight.
-- **Composite records.** `COMPOSITE_RECORD(serial)` reads `CompositeRecord` (24-byte header `serial: u64 @0`, 
-  `pixels: u64 @8`, then `count: u32 @16`, `flags: u32 @20`, then `count` entries of 32 bytes: `id: u64`,
-  `commit_id: u64`, `pixel_gen: u64`, `pixels: u64`). Every presentation-required window (registered,
-  visible, not minimized) is listed with the generation the frame is correct for, a wholly occluded one with
-  `pixels = 0`. A commit is presented when a composite with its readback completion lists its window at a
-  `pixel_gen` at or above the commit's. The compositor and root observer may read records; this
-  grants no submission, input or geometry authority. Serial 0 selects the latest successful record
-  newer than the live claim's start serial, or ENOENT if that claim has no successful completion.
-  Explicit serials retain their existing completed/failed-record semantics.
-- **Failure.** A backend failure leaves the commit uncomposited, fails `COMPOSITE` with EIO and the record's
-  reason, and the next composite retries it. The failed composite keeps its serial and has a record: `pixels`
-  0, no entries, and `flags` bit 0 set with the backend's reason code in bits 8 to 15.
-- **Cursor.** The compositor draws the cursor sprite above every window at its position. Moving it over a
-  static scene restores every pixel it covered; hidden, no cursor pixel appears; content committed under a
-  stationary cursor is shown with the cursor redrawn above it. Shapes 0 to 4 are the arrow and the four
-  resize shapes.
-- **Display ownership** is a stack: `take_over_display` (431) pushes the caller as owner, `give_back_display`
-  (432) pops it, and `GIVE_DISPLAY(pid)` hands it to another process, which becomes owner above the giver. 
-  When an owner dies the display returns to the process that gave it, never to the runner, and the previous
-  owner's frame is restored exactly. Direct take-over, and the first mode set while no one owns the
-  display, require uid 0 or the seat's owner; assigning the seat again pops every display owner that is
-  not root, as its exit would. Explicit GIVE_DISPLAY retains its owner authority. GPU targets and their backing are retained on the ownership stack; no
-  CPU framebuffer snapshot or firmware copy replaces a saved target. The core's ownership
-  depth and cycle refusals stand, and release restores the prior binding and exact pixels.
-- **The display.** `MODES` reports 1280×800 at scale 1 and 2560×1600 at scale 2. This suite 
-  runs at scale 2. Clients own GPU targets; bwm samples committed targets, draws the cursor
-  as a top GPU layer and presents/flips a scanout target. No CPU compositor, display copy,
-  fb_info, fb_mmap or FLUSH remains. Existing 1280×800 scene fixtures retain their exact
-  pixel formulas at their stated coordinates; dedicated scale-2 fixtures double logical
-  placement and compare every pixel of the 2560×1600 destination. `composition/scale-2`
-  uses logical rectangles (40,60,128,96), (100,100,160,80), and (-20,780,100,40), in
-  increasing z order, with source-window patterns 11, 12, and 13. Each logical-size
-  source texture is a declared input fixture; COPY_SCALED with scale 2 draws it into
-  the physical client target. No expected composite is uploaded. The fixture allocates
-  targets at twice each width and height and sends
-  twice each position through SET_GEOMETRY (a physical-pixel interface). Its oracle
-  uses the unchanged scene formula at (physical_x/2, physical_y/2), including source
-  pattern coordinates and opaque black outside windows.
-  This fixture is distinct from the existing physical-pixel pattern scenes.
-- **Lifetimes.** Handle destruction does not end holds by a queued submission, committed 
-  front, remnant, compositor sample, scanout binding, capture/readback or replay copy. Each
-  holds backing through actual completion or confirmed reset; a reported error alone never
-  proves device access ended. The last hold and device unref return the charge exactly.
-- **Numbers** (plan §12.2): one 256 × 256 window committing as fast as its buffers are released is composed at
-  least 60 times a second (300 commits, the first 30 discarded); the longest IRQ-masked interval in the
-  GPU path (validation, translation, submission, fence completion and readback copies) during full-screen damage is at most 500 µs. `composite_pixels` and record/per-window pixels count the union of actual clipped scene writes
-  in persistent C once per destination pixel, excluding overdraw and the full C-to-A/B scanout
-  transport copy. Per-window pixels intersect that union with the topmost visible region.
-  Ordinary GPU COUNTERS draws, instances, fragment area and work estimate include the transport
-  and its quota charges. The counters: trace counters `composites`,
-  `composite_pixels`, `damage_rects`, `window_buffer_allocs`, and the gauge `gpu_irq_masked_max_us`, in
-  `/proc/trace/counters`.
-
-  G33 adds `last_ns=<monotonic nanoseconds> snapshot_count=<count>` to the
-  `composites:` row. The leading count and timestamp come from one completed
-  composite event. The repeated count lets readers reject a row spliced across
-  procfs reads: it must equal the leading count. The initial pair is `(0, 0)`. Rate measurements use these event timestamps
-  at both endpoints, preserving the exact 60 Hz comparison despite poll latency.
-  G33a defines that time as the latching vblank on native scanout, derived from
-  its hardware frame counter and exact programmed mode period. Virtual backends
-  use present completion. Copy-out and scene bookkeeping do not move the event.
-
-### 18.1 Snapshot authority and source aliases
-
-There are three independent identities: window client, compositor claimant, and display owner. They are kernel process-incarnation identities, never a numeric PID comparison. A frame also names the claim epoch, display ownership sequence and device reset epoch. 
-
-Only a caller which is **both** current display owner **and** current compositor claimant may snapshot or submit foreign window fronts. Root alone cannot. A root claimant below the top of the display stack cannot. Merely receiving GIVE_DISPLAY cannot. The ordinary GPU validator continues to refuse explicit foreign resources with EINVAL, code 4.
-
-A snapshot contains every presentation-required window: registered, visible, not minimized, including wholly occluded windows. Order is `(z, window_id)` ascending, matching the registry tie break. Each source alias names `(snapshot, window incarnation, buffer UID, committed pixel generation, resource epoch, write incarnation)`. The write incarnation advances whenever ACQUIRE permits modification, even before a render completes; reusing one of the client's two handles can never resurrect an alias. 
-
-Aliases use the non-address-shaped handle encoding, are private to the snapshot's process and named context, and are never inserted as ordinary writable resources in `Proc.resources`. Allocate them from the same non-reusing handle sequence, checking the context/resource/snapshot/alias tables for collisions; context/resource allocation must also check outstanding alias values. A canceled value never later resolves to an unrelated resource. They can appear only in source positions in the op-19 stream: COPY source, DRAW_SAMPLED texture, or a supported parameterized pipeline's source texture. They cannot be BEGIN targets, COPY destinations, geometry buffers, UPLOAD destinations, PRESENT targets, READBACK handles, or handles re-exported to another process. Ordinary 416 SUBMIT does not resolve them. Its refusal is EINVAL/code 4, even for the owner. RESOURCE_DESTROY on an alias is EINVAL; cancellation uses op 19. 
-
-Device attachment is temporary and specific to the importing context. The translator resolves the authorized source alias to its internal resource ID, attaches it before use, and supplies a sample-only binding. Attachment itself is not authority: the validator must refuse every other route, including “the resource happens to be attached.” Never attach all clients' resources to all contexts of the owner. Clients retain backing ownership and quota charges. 
-
-### 18.2 Admission, holds, scene damage and transport
-
-The snapshot contains no strong pixel/tree reference. On op 19, use the window commit protocol to compare source UID, write incarnation, resource/reset epoch and published generation, require that it is still the window's current published front, then pin those exact buffers before dropping the lock. If an intervening pixel commit replaced a source, the snapshot is stale: EAGAIN, never a free buffer pinned while ACQUIRE can hand it out, or a new generation sampled under an old record. A metadata-only NO_CHANGE does not change the sampled buffer or invalidate its pixel authority; retain the snapshot's honest sampled commit metadata. Scene snapshots are retried; it does not block clients during userspace command construction. Cache/prepare command geometry before snapshot acquisition where possible. Achieving the existing 60 Hz case is an implementation gate, not an assumed consequence of retries or a reason to loosen that bound. 
-
-For an admitted frame, transfer these call-local pins to submission-owned holds before any attach/draw can access them. Pending client rendering causes EAGAIN before device composition. A wholly occluded window remains in the manifest; a never-committed window contributes opaque black. Pins for sources not actually sampled can end after validation/admission; entries and generation provenance are immutable metadata. A source that is sampled stays held through actual sampling completion **and fence publication**. Detach safely after outstanding requests, and release the pool pin at the same completion boundary. Do not hold client fronts until scanout replacement: scanout holds the owner's composed target, not the clients. 
-
-With two client buffers:
-
-* F is front, B is free. ACQUIRE may hand out B after replaying from F with a replay pin/fence. F remains sealed; a compositor can concurrently read F.
-* B commits. If rendering is pending, F remains the last published front and B is an immutable candidate. Once B publishes, F is retired if a sampling/capture/replay hold still reads it; otherwise F becomes free.
-* With F still sampled and B front, there is no free buffer. ACQUIRE waits; it must not unseal F, return the front B, allocate a surprise third buffer or copy pixels into CPU memory. When F's final pool hold ends, ACQUIRE replays B into F on the GPU, waits for that copy, sets base to B's commit and only then unseals F and its tree page.
-
-With three buffers the third can be acquired while an earlier front is retired, but the same rules apply when all three are front/pending/held/acquired. At most one composite is admitted at once, a stronger implementation of the existing per-window bound, and every wait is interruptible. With timeout zero and no free buffer, existing ACQUIRE returns ETIMEDOUT, not an invented EAGAIN. Its complete errors are the existing EINVAL/EFAULT/EPERM/ENOENT/ETIMEDOUT/EINTR plus ENOMEM for replay resources, ENODEV for unavailable GPU, and EIO for failed replay/render/reset or the late-failure delivery above. No output buffer is published on any failure. 
-
-Cancellation before send, signal before send and the pre-device `composite-stall` death case release pool pins immediately. After send, an EINTR, EIO, kill, dropped handle or synthesized watchdog status does not prove DMA ended. Keep backing and pool exclusion until device completion and fence publication or **confirmed successful reset**. A failed reset retains them. On owner loss wake blocked ACQUIREs within 250 ms; if safe recycling is still impossible because device work has not drained, return EIO instead of granting a writable target under DMA. The existing compositor-dies case stalls before sending, so it must still acquire successfully within its written 250 ms bound. 
-
-Replay and CAPTURE retain their independent pins, including tree-index exclusion during capture across resize. The damage log of eight commits, stale-base widening, 16-rectangle replay limit and full-replay fallback remain unchanged. Keep buffer UIDs independent of array indices; a resize can install a new set while old buffers remain in flight.
-
-### Damage, flipping and accounting
-
-Use a persistent GPU scene target C and two display-sized scanout targets A/B. Initialize all three with completed GPU clears before the measured composition interval, so the alternate scanout is a real, readable target for point 26 even on the first flip. Userspace updates only the normalized scene damage in C, restoring black/windows and the cursor there, then emits a GPU COPY of C into the unused A/B and presents it. The persistent scene avoids assuming that the other flip target already has the previous frame's unchanged pixels. It also avoids CPU snapshots or a full window recomposition on every flip. There are still exactly two **scanout** targets; C is an ordinary render target within the owner's quota. 
-
-Op 19 validates that alias-sampling scene draws write C, that the displayed destination is made from that completed scene by the submitted full GPU copy, and that other writes cannot race those resources. It reuses the BGL stream validator/translator; it does not draw either the scene or copy on behalf of userspace. The full scene-to-scanout COPY is presentation transport. `composite_pixels`/per-window pixels count the union of actual scene writes in C, once per destination pixel, not overdraw or the transport copy. All GPU work including the transport is counted in ordinary COUNTERS draws/instances/fragment area/work estimate and charged normally. State this distinction in §18's counter definition; do not conceal the copy's GPU cost. An implementation can later avoid the extra target/copy only if it preserves the same damage and flip properties. 
-
-The first scene processes the full reported mode: 4,096,000 pixels at 2560×1600. Later record pixels derive from the validated stream's actual clipped scene write union, not the requested damage or a caller's claimed total. Per-window pixels are that union intersected with each window's topmost visible region; fully occluded windows have zero. The ignore-damage fault must cause actual excess scene work and an excess counter, not a falsified counter. It must not be “optimized away” by an admission check comparing work against the intended damage. Kernel validation is not a pixel oracle: suppress-draw/corrupt-pixel faults can complete with apparently valid provenance and must still be caught by device-pixel comparison. 
-
-Retain snapshot damage/publication watermarks until successful completion; acknowledge only the covered revisions, never clear damage committed during the in-flight frame. Cursor motion damages old and new footprints; stationary repaint redraws the cursor above new content. Failure retains damage and forces full scene repair. Direct writes outside this composition path invalidate the target's composition provenance. Scanout readback serializes against writers and pins a known binding throughout both poison transfers, so it cannot pair old metadata with newly overwritten pixels. 
-
-Client backing is charged once to the client (or its retained accounting identity after exit), not again for aliases or sampling. Compositor targets, commands, private submission copies and observation staging are charged to the compositor/observer under normal core rules. Charges return only after the final hold and completed device unref, or confirmed reset. B12's exact VmSize expectation and bounded wait for unrefs stand.
-
-### 18.3 Teardown and core display custody
-
-| Event | Required result |
-|---|---|
-| Client RESOURCE_DESTROY | Revoke its public handle. The window's retained target still supports committed-front sampling, replay and CAPTURE. A snapshot resolves the window's internal identity, not the dropped handle. |
-| DESTROY | Remove registry visibility, invalidate unadmitted snapshots naming the window (op 19 ENOENT), revoke client handles and unmap tree pages. An already pinned frame/capture may complete its whole old generation. Damage the uncovered area for the next frame; free backing only after all holds/unref. |
-| Client last-thread exit or exec | Run window cleanup and GPU handle cleanup exactly once per process incarnation. Same invalidation/draining rules as DESTROY; events/readers wake. On exit/crash only, an authorized evidence holder can retain the last successfully published front/tree as a remnant, up to the existing 16-holder bound. Pending failed data is never evidence. Exec creates no remnant. | 
-| Evidence holder exit/release | Drop remnant holds; charges follow existing holder RLIMIT_AS semantics. A remnant is not a sampleable live window or a route around compositor authority. |
-| Compositor claim release/death | Invalidate its snapshots/aliases and wake window waiters. Windows retain geometry, visibility, stacking and last published fronts. Pre-send pins drain immediately; sent GPU work drains safely. A later root claim gets a strictly higher epoch and CompositorChanged to every window. | 
-| Display owner giveback/death/exec | Revoke that owner's foreign-sampling authority immediately, including its snapshots. Remove its stack entry, restore the previous live giver's mode and retained GPU target through a completed flush, or the kernel screen if none. A surviving claim does not bypass lost display ownership. Do not restore a CPU framebuffer copy. | 
-| Device reset | Invalidate snapshots by reset epoch; fail pending renders and submissions with the core's genuine reset status. Confirmed reset releases DMA access holds, loses old resource contents/bindings, and requires recreation/full redraw. Unconfirmed reset frees no DMA backing. Client operations against lost targets return EIO; clients destroy/recreate their windows/contexts, register the new monotonically allocated window IDs and fully redraw. The window-target context cache must discard reset/quarantined entries before creating new targets. No resize/replay can recover lost pixels. Owner recreates C/A/B/context and re-enumerates new windows. A lost retained screen cannot be restored “exactly”; report EIO/target-lost and redraw after recovery, never fabricate old pixels. | 
-
-Locks must not nest registry/core/process-manager/device waits. Use retained identity objects and a validate/reserve/recheck protocol; drop Pin objects outside the registry lock as the lock protocol requires. Display transition sequencing must prevent a delayed old-owner present from binding after a new owner takes custody. Once bind/flush is sent, it is serialized with takeover/pop; device-access holds survive changes of owner.
-
-**GIVE_DISPLAY is 414/27**, existing 8-byte `pid:u32 @0, reserved:u32 @4`. Implement it in `gpu/display.rs` using the core ownership stack, not the removed display backend or v1 DISPLAY_OWNER_PID. Only the current owner may give; resolve the target PID once to its live incarnation, push it directly above the giver, retain giver mode/binding/backing. Root is required for direct 431 takeover, not for explicitly delegated custody. A delegated uid-1000 owner can draw/present its own resources and give back; it cannot claim the root-only compositor role or sample foreign fronts. No claim transfers implicitly with GIVE_DISPLAY.
-
-GIVE errors: EPERM non-current-owner; EINVAL malformed size/reserved; EFAULT argument copy; ESRCH absent/exiting target; EBUSY self-give/cycle/already-in-stack target or depth five; ENODEV unavailable core; ENOMEM if fallible bookkeeping cannot be allocated; EINTR while waiting for a transition before push; EIO failed device transition. Validate before mutating custody. Four userspace owners maximum, excluding the kernel. Direct TAKE by the current owner remains idempotent; TAKE by a lower owner remains EBUSY. GIVE does not collapse the stack to the runner. Pop waits for a genuine restore flush; if restore fails keep binding unknown and follow the core's restore-retry/rollback rules. Repeated PID values do not revive expired authority.
-
-The claim is singleton, not an ownership-stack entry. The stage normally needs no claim to render its own stage. It releases any claim before delegating a window test to kiosk; kiosk claims and takes delegated display ownership before announcing ready. A root stage that itself composes client windows must hold the claim while active and use the same APIs. Restoring display custody never silently restores a departed claim epoch. 
+In Breenix's copy. `breengel_system::window` is what a program sees of them on every system.
 
 ## 19. Window events, version 2
 
@@ -1391,15 +918,17 @@ Kinds: 1 `KeyPress`, 2 `KeyRelease`, 3 `Text`, 4 `PointerMove`, 5 `PointerButton
 19 `DragOver`, 20 `DragLeave`, 21 `DragDrop`, 22 `DragEnded` (section 19.5). No field carries another field's
 meaning. Breengel maps an unknown kind to `Event::Unknown { kind }`, never to a key press.
 The ABI's `event_kind::LAST` names the highest assigned kind. The unknown-kind
-example is `LAST + 1` (23 after DragEnded), as required by W12.
+example is `LAST + 1` (23 after DragEnded).
 
 ### 19.2 Delivery
+
+This is how Breenix delivers them. On another system the events are made in the process, with the same meaning and order.
 
 - `WRITE_EVENTS` (compositor only) queues events on one window's ring of 64. A kind outside 1 to 22, the kind
   Breengel makes (`FontChanged`), a kind the kernel makes (`Resized`, `ResizeFailed`, `CompositorChanged`), a `ResizeRequested` whose width or height is outside 1 to 8,192 (section 17.2) or a
   `text_len` above 240 is EINVAL, and nothing in that call is delivered.
   Writing to a destroyed window is ENOENT.
-  The unassigned-kind refusal example is `event_kind::LAST + 1`, following W12;
+  The unassigned-kind refusal example is `event_kind::LAST + 1`;
   the refusal and atomic delivery rule apply as the assigned catalog grows.
 - Events arrive in the order written. `WRITE_EVENTS` returns the queued prefix's count. A full ring returns
   zero without changing its contents or counting the refused events as lost. The compositor retains the
@@ -1442,7 +971,7 @@ The compositor assigns each event a serial that increases strictly per composito
 
 ### 19.4 Dispatch and the processed watermark
 
-Plan §6.4 is the contract. Breengel apps take events with `window.dispatch(handler)`; the handler returns 
+Breengel apps take events with `window.dispatch(handler)`; the handler returns 
 `Redraw` or `NoChange`, and a serial counts as handled once its handler has returned. For `commit(buffer)`,
 `processed_serial` is the highest serial whose handler had returned when that buffer was acquired: an event
 whose handler returns after frame N was acquired is acknowledged by frame N + 1, never by N, and an event
@@ -1481,7 +1010,7 @@ a drag near their top or bottom scrolls them. Where the answer for the point is 
 Escape, the source or the target closing, and the target being minimized cancel too. A canceled
 drag moves and copies no files.
 
-The requests travel over `/run/bwm/drag`, a socket that a process keeps open. Each is a 24-byte header, with
+On Breenix the requests travel over `/run/bwm/drag`, a socket that a process keeps open. Each is a 24-byte header, with
 little-endian numbers: `BDRAG001`, the request (`u32`), the body's length (`u32`), and the window (`u64`). The window must
 belong to the process at the other end.
 
@@ -1509,530 +1038,11 @@ A window that draws what the hand holds at the pointer's place itself, as an ima
 then draws no pointer over that window's content. Its frame, the rest of the desktop, and a drag still have theirs, and
 the shape goes with the window. The desktop's own tree calls it `hidden`.
 
-## 20. Scanout observation
+## 20 to 24. The screen's readback, test controls, and the run stage
 
-### 20.1 `SCANOUT_READBACK`
-
-`PRESENTATION_FD` is available to root or the compositor, with `WinId.id=0`.
-It returns a pollable completion descriptor whose initial generation is sampled
-at creation. One the compositor opens while it is not root checks its claim on
-each use: after that claim ends, a read fails with EPERM and poll reports
-POLLHUP (section 18). After a composite releases its in-flight reservation, the descriptor
-reports POLLIN until an eight-byte read acknowledges the current completion
-generation. A failed composite also advances that generation; readiness is a
-reason to retry observation, not evidence of successful presentation. Open the
-descriptor before attempting readback, acknowledge it before each attempt, and
-on EAGAIN wait with the remaining absolute deadline. This ordering retains a
-completion between the attempt and the wait. EAGAIN does not publish pixels or
-an observation and does not reset the caller's deadline.
-
-Root or the current claimant observes the whole composed destination produced by the userspace GPU
-compositor through the core's pinned-binding observation service, as canonical BGRX rows and the same **1,024-byte record version 2** as GPU READBACK.
-The complete little-endian offset table is normative in `gpu.md` §1.8 and `gpu-abi.md`.
-It includes version/size, backend 4 or 5 with boundary 4, or backend 6 with boundary 5,
-scanout/composite flags, physical rectangle,
-stride/format, actual resource identity, generation, native render/readback/present fences
-and statuses, complementary-poison result, composite serial and the 16 window entries
-(window, commit, render fence and generation). All reserved bytes are zero.
-The record and pixels are atomic; no sampled band represents the destination. More than
-16 windows is composite-overflow EIO without partial record or pixels, not a global
-window limit. Composition and COMPOSITE_RECORD still include every window.
-A pending composition is EAGAIN. Core EIO reasons are never interchanged; a failed GPU
-READBACK writes only its argument's reason, with destination and record untouched.
-Window capture normalizes opaque X to FF. The observation of a flip names that flip's
-actual bound resource, completed present fence and composite, rather than assuming a fixed
-resource across frames. Device readback of target 0 remains display-owner-only; a root
-window-protocol request is authorized by the window observer check and serviced by the core,
-without importing a foreign handle, a daemon request/response protocol, or another process
-accessing the observer's user pointers. The helper's gpu-scanout command is an alternative
-transport of the display owner's genuine 416 observation.
-
-The 48-byte argument returns an observation serial, distinct from the composite serial. 
-Errors: EPERM unauthorized observer; EINVAL layout/reserved/record length/short destination;
-EFAULT inaccessible outputs; ENOMEM charged staging; ENODEV unavailable core; EINTR interruption;
-EAGAIN pending composition; EIO with reason 1–12. Unknown binding without a pending composition
-is EIO/10. On EIO write only reason: descriptor serial, pixels and record remain untouched.
-Core preflight/concurrent-unmap guarantees apply. A destroyed client does not cause ENOENT
-when its retained composed destination is still observable.
-Reason 11 is composite-overflow; reason 12 is window-render-not-ready (render not complete OK
-before the sampling send), never normal pending EAGAIN. Reasons 1–10 retain their core meanings.
-Record target is 0; window entries hold native render fences and sampled core target generations,
-not window pixel_gen (which remains in COMPOSITE_RECORD). Unused entries and bytes 776–1023
-are zero. Only successful device observation listing a sufficient pixel generation acknowledges
-presentation; snapshot/provenance metadata or an op-19 success alone cannot certify pixels.
-
-### 20.2 GPU backend rows
-
-| Target | Backend | Device observation | Completion | Boundary |
-|---|---|---|---|---|
-| ARM64 QEMU; Parallels in the B5 catch-up | 4, VirGL | SUBMIT_3D, two TRANSFER_FROM_HOST_3D observations under complementary poisons, cache invalidation | native kinds 0x207 and 0x206, status 0x1100, nonzero render/readback/present fences | 4, host renderer and window outside guest view |
-| VMware in the B5 catch-up | 5, SVGA3D DX | DX_DRAW, host SURFACE_COPY to dedicated readback surface/MOB, two poisoned READBACK_GB_SURFACE observations | render 1152, readback 1104, copy 1042; status 1; dedicated nonzero surface/MOB | 4, host renderer and window outside guest view |
-| Native GK208 (G27) | 6, GK208B | A197 render release followed by two complementary-poison A0B5 CE observations of the pinned native resource; native scanout observation names the latched resource and sampled generations | render 0xa1971b0c, readback/copy 0xa0b50300, status 0x60000000; caller fences resolve to the actual engine sequence, channel/instance and reset epoch; present follows the G26 EVO acceptance contract | 5, device memory and measured display state; external light is outside guest view |
-
-Backend must equal CAPS and the window's backend. Backend 4 has zero VMware copy fields;
-backend 5 has its own native values and a readback surface distinct from the judged resource.
-Backend 6 follows `gpu.md` §§1.6.4 and 1.8: native context/resource identities and
-completion kinds, with zero VMware surface/MOB fields. A submission or front-end
-semaphore alone does not establish completion. Binding pins and atomic pixels/metadata
-span both poisoned CE copies; a lost or reset resource cannot produce a successful record.
-`unwritten` is zero on success. Flags contain only scanout bit 0 and composite bit 1;
-a composed scanout sets exactly both. Legacy CPU backends and boundary codes are retired.
-The initial effort runs ARM64 QEMU `--gpu-gl` under B5; its catch-up adds Parallels
-and VMware after that landing. No x86 QEMU evidence is admitted (S23).
-
-### 20.3 Planted faults
-
-Each case requires exactly one firing, the observable fault, and an exact clean next
-composition after disarming, through the core's points:
-
-| Case | Old point → core point | Exact observation |
-|---|---|---|
-| fault-skipped-transfer | 6 → 19 | EIO, unwritten reason 1; pixels and record untouched |
-| fault-wrong-resource | 7 → 26, wrong-scanout | PRESENT completes; observation names the actual wrong binding/composite and different pixels; compare it to the intended composite, never invent an EIO from knowing the fault fired | 
-| fault-stale-fence | 8 → 20 | EIO, fence-mismatch reason 2; pixels and record untouched |
-| fault-outside-damage | 9 → 22 | device pixel (0,0) is outside the damaged window; full-destination comparison finds it while every in-damage pixel stays exact | 
-
-Arm point 22 after the client render and before GPU composition, so it plants on the
-composed target. Point 26 needs another live scanout target; absent that target the point
-stays armed and the case fails. A wrong transfer resource (point 21) is not the binding
-negative control: the device reports no resource identity and it is observed as unwritten.
-
-## 21. Suite-mode test controls
-
-`test_control(op: u32, arg: usize, len: usize) -> isize` is system call **415** on both architectures.
-
-- **The latch.** The kernel enables test controls only when the first program it executes as PID 1 is a suite
-  binary (`/sbin/suite-*`); it latches that fact at that exec, before any user code runs, and nothing changes
-  it for the rest of the boot. In every other boot every op returns ENOSYS. In a suite boot only root may use
-  them (EPERM otherwise).
-- Op 0 `STATE` returns 1 (enabled). Op 1 `ARM { point: u32 @0, reserved @4, target: u64 @8, param: u64 @16 }` 
-  arms one one-shot fault; op 2 `DISARM_ALL` disarms every point and restarts the gauge
-  `gpu_irq_masked_max_us` at 0; op 3 `FIRED { point: u32 @0, reserved @4, out count: u64 @8 }`
-  reports how many times a point fired. Arming or reading an undefined point returns EINVAL.
-- Op 4 is reserved and returns EINVAL. Undefined operations also return EINVAL.
-- Op 5 `RESIDENT_CENSUS` takes a scalar action in `arg` and requires `len=0`. The GUI Apps runner uses
-  `BEFORE` (0) and `AFTER` (1) to save its before and after samples, `REPORT` (2) to print and clear
-  its saved samples, and `DISCARD` (3) to clear them. A nonzero `len` or an unknown action returns EINVAL.
-  Sampling can return EAGAIN if the process manager or census is busy. Successful actions return 0.
-- Op 6 `RELEASE_CACHES` (root) requires `arg=0` and `len=0`, else EINVAL. It drops the system
-  block cache's clean, unpinned entries with no waiter, then gives the slab layer's cached objects
-  back (each CPU's magazines to the depots, the depot to the slabs, the empty slabs to the page
-  layer), and returns how many entries it dropped. It returns EAGAIN instead when the release was
-  incomplete: the block cache kept an entry (in use, in flight or dirty, whose holder it asks for a
-  commit), or a busy slab lock left rounds or an empty slab. A suite's
-  memory reading calls it first (`docs/suites/README.md`, "Memory record"; DEV-139).
-- Op 7 `STALL_EXEC` (root) takes a 16-byte `TcStallExec { action, state, pid }` with `state=0`, else
-  EINVAL. One process is armed at a time. Action `ARM` (0) arms `pid` (nonzero), replacing an armed
-  process that has not stalled; it is EBUSY while a process is held. That process's next exec stalls
-  in its image population (`ExecImage::populate`), with the file pages it has populated held, until a
-  kill or a `RELEASE`. A kill fails the exec with EINTR. No other process stalls, and the point is
-  one-shot. Action `STATE` (1) writes `pid`'s state into `state`: 0 not armed, 1 armed, 2 held now,
-  3 the hold ended by a kill, 4 ended by a release, 5 the point could not park the process and the
-  exec went on. Action `RELEASE` (2) releases a held process or disarms an armed one. The processes
-  suite's `fork/kill-heap` case uses it. Op 7 is `test_control::LAST`, the highest defined
-  op; an op above it returns EINVAL.
-- Points: 1 `ignore-damage` (the next composite processes the whole window), 2 `irq-hold` (the next GPU 
-  SUBMIT validation holds IRQs masked for 2 ms), 3 `emit-diagnostic` (param: the writer path, section 22), 4
-  `acquire-stall` (target: a window; the next `ACQUIRE` pauses after copying half its replay rows until
-  released or 1 s), 5 `backend-error`; old scanout points 6–9 are retired in favor of core points 19,26,20,22; 10 `panel-cursor-no-restore` (the run stage's panel cursor stops restoring the pixels it covered, from its next move until the stage's next frame, §23.9), 11 `release-stall` (resumes a paused point),
-  16 `composite-stall` (target: a window; the next composite that includes it pauses before the backend
-  composes, with every window's front pinned, until released, a signal reaches the compositor, or 1 s), 17
-  `move-pointer` (param: x in bits 0 to 31, y in bits 32 to 63; the next time the kernel reads the pointing
-  device's position, for the panel cursor (system call 413, which the run stage reads), the position is (x, y), as if the device had moved there), 18
-  `capture-stall` (target: a window; the next `CAPTURE` of it pauses after copying half its rows, with its pins
-  held, until released or 1 s). Points 12 to 15 are the run stage's (section 23). Faults are branches in the
-  real code paths, disarmed at case end by the suite. Point 34 `launch-fork-fail` refuses the next fork admission for its target process (or any caller when target is zero), once. GPU points 19–31 have the exact
-  definitions in `gpu-abi.md`, including point 31's pending-fence depth mode used by the
-  render-handoff check. All watchdog and kill bounds remain unchanged.
-- Outside `init suite` launches, `init`, running as PID 1, checks that ops 0 through 7 (`test_control::LAST`) return ENOSYS and prints
-  `[init] test controls absent`; run as a child it prints `[init] not PID 1: test-control check skipped`
-  and makes no absence claim. `init suite` skips the absence check because suite launches intentionally
-  enable test controls.
-
-The userspace run stage consumes its one-shot points 10 and 12–14 by reading
-`/proc/breenix/stage-control`: a decimal bitset, bit `point` set when that point fired for
-this caller's process id (or target 0). Each open snapshots and consumes the points once.
-It is ENOSYS outside suite boots and EPERM for non-root; it never changes the latch.
-`/proc/breenix/boot-ribbon` lists the actual producer markers in ARM64 boot-path order,
-one `0|marker` or `1|marker` line per applicable stage. Announcements do not reach stages.
-
-## 22. Kernel output accounting
-
-Plan §12.1 is the contract. Each thread's `kernel_output_bytes` counts the payload bytes it commits for
-output at exactly one accounting boundary per byte, read as decimal text from
-`/proc/<pid>/task/<tid>/kernel_output`. Bytes produced where the current thread cannot be read safely (before
-per-CPU data, panic and double-fault paths, `emergency_print`) count in the trace counter
-`kernel_output_unattributed`. Drains never count; a notice counts toward the thread that posted it; lead
-newlines are not payload.
-
-`emit-diagnostic(path)` makes the calling thread's next window op write one fixed 32-byte payload,
-`BREENGEL-EMIT-DIAGNOSTIC-PAYLOAD`, through the named writer: 1 `serial_println!`, 2 `log::warn!`,
-3 `write_byte`, 4 `write_bytes_atomic`, 5 `try_print`, 6 `write_str_bounded`, 7 `_log_print`, 8 a notice
-posted by this thread and written out by another, 9 `emergency_print`. Each adds exactly the bytes its writer
-commits, once: 32 for `write_byte` (32 one-byte records), `write_bytes_atomic`, `try_print`,
-`write_str_bounded` and `_log_print`, which write the payload as it is; 33 for `serial_println!` and the
-notice, which end the payload with a newline (a notice's line is posted with its newline, and it counts when
-posted); the logger's whole record for `log::warn!`; and for `emergency_print`, 32 to
-`kernel_output_unattributed` and nothing to the thread. The logger's record is `[ WARN] test_control: `
-followed by the payload and a newline: `[`, the level right-aligned in five columns, `] `, the target
-`test_control`, `: `, the payload, `\n`, which is 55 bytes. A newline a writer adds is output like any other
-byte; only the lead newline inserted before a record when another writer's line is open is not. The
-aarch64 kernel's `log` sink writes each warning and error as this record.
-
-## 23. The suite panel and run stage
-
-### 23.1 Retired diagnostics panel
-
-R3 removes the old 5×7 diagnostics panel and its counts, fail-rows and layout cases. The
-run stage replaces it; handoff, between-case drawing, cursor restoration and kernel-screen
-restoration checks stand, with GPU presents replacing framebuffer paint.
-
-### 23.2 Stage layout
-
-The run stage uses BreenGL on BGL, with explicit UI time and logical coordinates in a
-1280×800 space. R4 multiplies every coordinate, extent, gap and border by display scale;
-this suite observes all 2560×1600 device pixels at scale 2. R3 uses pinned DejaVu Sans.
-A legacy text scale n below denotes 7n logical pixels per em, rasterized at 7n×display-scale,
-with §8.3 advances; expected text comes from that certified lower layer, never from stage
-rendering. Thumbnail box-filter and spotlight nearest-scaling formulas below are unchanged.
-Rectangles are half-open. The palette, in RGB, is background
-(12,19,31), header (24,39,59), inset (18,29,44), white (255,255,255), dim (161,183,204), pass (26,112,77),
-fail (145,50,58), not reached (57,67,80), pending outline (48,67,96), and timing bar (64,160,224).
-
-| Element | Rectangle or text origin | Content |
-|---|---|---|
-| background | (0,0,1280,800) | background |
-| header | (0,0,1280,96) | header |
-| suite title | (24,16), scale 3 | `BREENIX / <suite>` |
-| target and progress | (24,48), scale 1 | `<target>  case <n> of <N>  elapsed <ms> ms  fps <fps>` |
-| counts | (24,68), scale 2 | `<P> passed  <F> failed  <R> not reached` |
-| tile wall | (16,112,800,588) | adaptive category groups, as §23.3 |
-| spotlight | (832,112,432,588) | inset; §23.4 |
-| empty footer | (0,700,1280,100) | background; §23.5 |
-
-`n` is one-based while a case runs and N at completion. Not reached counts only cases explicitly not reached;
-pending and running cases are not counted as failures or not reached. Text is clipped at its element's right
-edge. The renderer reads no clock and does not change the inputs.
-
-### 23.3 Tiles
-
-Cases occupy manifest order, grouped by category. Each category starts with a two-slot heading:
-its full category id and `<P>/<N> pass` on separate lines, white on header color. If only one
-slot remains in a row, leave it empty before starting the heading on the next row. Cases follow
-immediately; a category may continue onto the next row. No case is hidden or omitted.
-
-Choose the largest integer scale s in 1..4 whose actual packed last tile ends at or above
-y=700, with `columns = floor(800/(40s))`. Pack each two-slot heading and its cases in order,
-including the one-slot gap only when a heading would straddle a row. At slot k the origin is
-`(16 + 40s(k mod columns),112 + pitch floor(k/columns))`; its size is 38s by 24s.
-Pitch is 24 at scale 1 and 26s at larger scales. Scale 1 has 24 rows (480 slots), enough for
-393 cases, their 16 headings, and the reported expansion to 408 cases and 17 headings.
-There is no separate case-count cap or unchecked fallback: a manifest that cannot fit even
-at scale 1 is rejected before drawing. Smaller runs expand to the largest fitting scale.
-
-- The one-pixel border is green for pass, red for failure, gray for not reached and pending
-  outline color for pending. Running uses RGB (64,128+floor(127q/500),224), where
-  `q = 500 - abs((ui_time_ms mod 1000)-500)`, only between measured windows.
-- The one-based manifest ordinal is at tile+(20s,2s), scale s; the key is at tile+(2s,16s),
-  scale s. The key strip is (tile+(1,15s),38s-2,9s-1). Keys greater than 99999 use `>`;
-  the spotlight prints the full number. Pending tiles have no filled strip or key text.
-- The thumbnail is at tile+(2s,2s), at most 16s by 12s. First reduce the judged source to
-  min(W,16) by min(H,12) by integer box filtering: each bin spans
-  `[floor(xW/w),floor((x+1)W/w))` by `[floor(yH/h),floor((y+1)H/h))`; channel sums are
-  divided by the bin pixel count, rounded half up, X=255. Enlarge each result pixel to
-  s by s. A sampled source pixel never replaces the bin mean.
-
-### 23.4 Spotlight
-
-The heading `CASE <one-based ordinal> / <category>` is at (840,120), and its case id at (840,132),
-scale 1, white.
-A picture has `expected`, `actual`, `difference` labels at x=840,984,1128, y=152. Each pane is 128×128
-at those x coordinates, y=168. The complete source is nearest-scaled into its pane: source coordinate
-`(floor(xW/128),floor(yH/128))`. A difference pixel's largest absolute B,G,R channel difference d gives
-BGRX (0,0,0,255) if d=0, otherwise (0,255-d,255,255). On the difference pane, the first mismatching source
-pixel in row-major order is marked by white horizontal and vertical lines extending two pixels each way,
-clipped to that pane. Its mapped coordinate is `(floor(x128/W),floor(y128/H))`.
-At (840,312), scale 1, white, is `<N> pixels differ; bound <M>`.
-
-When no independent reference was supplied, the actual-only pane is (848,168,400,250),
-nearest-scaled from the complete verified snapshot and explicitly labeled as such.
-
-A timing spotlight plots at (848,336,400,192). It accepts 1–64 frame times in microseconds and a positive
-budget b. Bar i occupies `[floor(400i/n),floor(400(i+1)/n)-1)`, leaving a one-pixel gap, from the bottom
-up by `floor(192 min(t,2b)/(2b))` pixels. The budget line is white at y=432. Bars at or below budget are
-(64,160,224); over-budget bars are fail red. At (840,312) is `frame times us; budget <b>`.
-
-An input spotlight names the exercised widget/window and its actual handler result, and plots
-its recorded pointer trail. The trail maps its min/max x and y to (864,336)..(1216,528),
-with each constant axis using an extent of one. Consecutive points are joined in timing blue;
-5x5 point markers are white when up, pass green when down. Without pointer samples the heading
-says `INPUT / events`, the panel says `Events (no pointer)`, and there is no pointer legend. For an input case with a judged picture, preserve the picture
-panes and put the input evidence below them: label at (848,432), handler text at (848,448),
-trail at (864,516)..(1216,596). Input metadata is snapshotted after its handler and transported
-with a verified SHA-256, published after the timer stops. At most the first 256 pointer samples
-are retained. Target text is bounded to 192 bytes with an explicit trailing ellipsis.
-
-A text-only case shows its recorded measurement name at (848,208), scale 2, its value and unit
-at (848,280), scale 3, and `Expected exactly <value> <unit>` or `Bound: <lo> to <hi> <unit>`
-at (848,392), scale 2. Text wraps within 400 pixels. Prefer the last bounded VALUE, then the
-last VALUE. Without a supplied reading, show the measured case execution time against its
-runner deadline, labeled `Case execution time`; never invent a picture or comparison bound.
-The selected case's verdict appears at (848,640), scale 3, in its stamp color.
-
-### 23.5 Empty footer
-
-Operator specification change, 2026-10-22: remove the run stage's category ribbon,
-its tick band and the observation caption beneath them. Category names, pass counts
-and individual verdicts remain in the matrix. Leave the freed footer as background;
-the header, matrix, spotlight and display-custody rules are unchanged.
-`panel/milestone-ribbon` retains its case identity and now checks the empty footer
-and the matrix's category counts after a category completes.
-
-### 23.6 Finale
-
-The finale preserves the selected first-failure spotlight (or last case if no failure) and overlays
-(48,240,720,240) with header color. Text in white: `RUN COMPLETE` at (72,264), scale 3; the same counts
-as the header at (72,312), scale 2; `slowest <category>/<case> <ms> ms` at (72,352), scale 1.
-It remains up for at least 5,000 ms of UI time before the runner emits DONE. The stage renderer receives
-the finale start time; a stepped session must advance its UI clock through that hold. A stalled clock
-is a stage failure at the runner deadline, never a successful hold or a lost DONE. The hold is complete iff `ui_time_ms.saturating_sub(start_ms) >= 5000`.
-
-### 23.7 Kernel console suite status panel
-
-On a boot that runs a suite, the kernel console reserves its bottom panel on ARM64 and
-x86-64. The text grid and its scroll region end above the panel; log text cannot run
-underneath it. Every other boot has no panel, and its text uses the full height: a suite
-started by hand there reports on the serial line and in its own output. This supersedes
-B35's overlay placement. The panel belongs to the kernel console, not the userspace run
-stage, and returns with the kernel screen after display giveback. Serial stays the record.
-
-Coordinates are half-open rectangles `(x,y,width,height)` in the 1280x800 stage layout.
-For a display `1280s` by `800s`, with positive whole `s`, multiply the coordinates and
-sizes below by `s`. Quantize segment boundaries in stage units before scaling.
-
-| Element | Stage rectangle |
-|---|---|
-| Reserved panel | `(0,704,1280,96)` |
-| Heading | `(16,712,1248,24)` |
-| Suite progress track | `(16,744,1248,12)` |
-| `Boot stages` label | `(16,768,80,16)` |
-| Boot-stage segments | `(112,772,1152,6)` |
-
-Heading text uses the console font at size 20 in stage units, the label size 16, both
-scaled by `s`. The heading reads `<suite>: <p> passed · <f> failed · <n> pending of <total>
-· <m:ss> · case: <case>`. Append `· <s> skipped` when skips exist. Clip text to its
-rectangle, with the current-case tail truncated if necessary. Pending is total minus
-passed, failed and skipped. Before the first CASE, the case is `waiting`.
-
-The kernel obtains this state only by parsing its own captured serial producer lines:
-`SUITE <id> START cases=<n>`, `SUITE <id> CASE <category>/<case> PASS ms=<n>`,
-`FAIL ms=<n> msg=<reason>`, `SKIP msg=<reason>`, and
-`SUITE <id> DONE passed=<p> failed=<f> skipped=<s> total=<n>`.
-START/DONE may carry `only=<selection>`, START may carry `pace_ms=<n>`, and PASS/FAIL
-may carry `sha256=<64 lowercase hex digits>` after `ms`. These fields do not affect counts.
-Lines must start with `SUITE `; CRLF is accepted. Malformed, foreign-suite, duplicate-case,
-over-total and post-DONE CASE lines do not mutate the state. A valid START resets the
-state, including failure positions and elapsed time, even for a second run of the same id.
-An inconsistent DONE is ignored: its counts and total must match observed CASE results,
-and passed+failed+skipped must equal total. No missing result is fabricated from DONE.
-
-Elapsed is monotonic time since the kernel observed START, shown as unbounded minutes
-and two-digit seconds, including idle and pacing time; DONE freezes it. CASE records
-report results, not case entry: `case` means the latest CASE observed, not a guessed name
-of an executing case. There is no new runner-to-panel channel. The parser runs in thread
-context from the existing serial capture, outside the UART writer and interrupt paths.
-
-The progress fill width is `floor(track_width * (passed+failed) / total)`; total 0 gives
-an empty track. The judged results in serial order occupy intervals
-`[floor(track_width*i/total), floor(track_width*(i+1)/total))`. Passed intervals are green,
-failed intervals red; skips consume no judged interval and leave the unfilled tail.
-Stage boundaries are computed before scaling, including progress fill boundaries.
-RGB colors: panel/gaps `(12,19,31)`, heading/label `(214,225,244)`, passed/reached
-`(26,112,77)`, failed `(145,50,58)`, pending/track `(48,67,96)`. Pixel checks retain exact
-colors, including opaque X bytes, rather than accepting a tolerance or a different band.
-
-The thin ribbon has one segment per architecture-applicable boot-path stage in catalog
-order. In the stage layout, segment i of m starts at `112+floor(1152i/m)` and ends at
-`112+floor(1152(i+1)/m)`; its final two units are panel background. Reached segments are
-pass green and unreached segments pending. A stage lights only on its actual producer's
-serial marker; loader announcements do not light segments. The independent producer
-check, marker order and point 15 (`ribbon-drop-stage`) stay binding: a full repaint takes
-point 15 and shows the first reached stage unreached until the next full repaint.
-`panel/boot-ribbon` and the native console pixel checks move to these exact coordinates.
-
-On other native raster sizes, use docs/console/contract.md section 2's font-based panel
-geometry and segment rounding. Reserve the panel when the boot mode is known to be a
-suite, before PID 1 starts, so START and DONE do not resize terminals. Before any START,
-show only the labeled stage row while boot is incomplete; once boot completes, leave the
-reserved panel blank. No suite counts,
-heading or progress track are shown without a START. DONE retains the final suite summary
-until another START. These are contract requirements; drawing and boot acceptance follow
-in later console status units.
-
-B36a: `panel/kernel-screens` compares restored captures exactly outside the heading
-rectangle above (y=1424..1472 at 2560x1600), using the console contract's heading
-rectangle on native rasters. The text grid, progress track, stage row and remaining
-panel pixels stay exact. The heading's elapsed field may advance across giveback;
-restoring a stale clock to satisfy equality is incorrect. Both headings must contain
-non-uniform heading text on the panel background, with known counts matching the
-suite's captured serial state. The case checks the complete heading against the font's
-samples, including the case name, skipped suffix and background after clipped text.
-Elapsed time is derived independently from the captured producer's monotonic START
-timestamp in `/proc/breenix/boot-serial-timed`; each line is `milliseconds|serial line`.
-The `/proc/breenix/boot-serial` endpoint returns the boot prefix before the first
-accepted suite START (excluding that line), followed by the first occurrence
-of each stage-marker line after START, in stream order. Lines satisfying more
-than one marker appear once. REACHED latches stage markers throughout the stream;
-the unchanged ribbon oracle parses this endpoint and compares it with REACHED.
-Before any START the endpoint returns the current prefix within the frozen boot
-head. A fixed side store retains at most one scanner-bounded line per marker;
-a reader preempting an unfinished side-store copy receives EAGAIN, not partial
-evidence. The timed endpoint returns complete records
-from the latest accepted suite START (including that line) up to its snapshot
-tail (exclusive), or the current prefix before any START, within the ring.
-After copying timed records, it re-reads the producer tail and returns EOVERFLOW
-if `start + RING < TAIL_after + 9` or the scanner's sticky `LAPPED` flag is set.
-The nine-byte guard includes an in-flight newline and its timestamp. Either
-endpoint returns EOVERFLOW when its required range cannot be retained; neither
-silently truncates the evidence.
-The sample interval permits the 250 ms panel refresh interval plus 50 ms for clock
-resolution and sampling. The check must reject a stale elapsed field outside that
-interval, including after a display owner has held the screen.
-
-U14 (E22 coordinator, 2026-11-07, #2779): after the unchanged live restoration
-check passes, the screen picture for `panel/kernel-screens` uses the production
-console renderer with elapsed fixed at 679 s (11:19). Counts, case, text grid,
-progress and ribbon retain the live case's inputs. Only that case is on the
-explicit fixed-input list in `console_picture.rs`; other pictured cases retain
-their live judged bytes. The fixed picture is handed through `remember_frame`
-for intent presentation and exact digest/CRC approval. No end checkpoint is
-declared for the console-owned frame.
-
-### 23.8 Agreement
-
-The runner derives CASE serial bytes and tile state and numbers from one stored result. A picture case
-hands off the exact completed device readback it judged through `judged_readback`, before
-modifying its target. A CPU-rendered actual image is never a passing picture. The
-handoff canonicalizes BGRX and snapshots it with SHA-256 (FIPS 180-4); the runner verifies the complete
-snapshot and appends ` sha256=<64 lowercase hex digits>` after `ms=<n>` on PASS and FAIL CASE lines
-(before `msg=` on FAIL). The stage uses only that verified snapshot for the tile and actual pane. An independently constructed
-reference may be handed off alongside it; it has the same dimensions and its own verified SHA-256.
-When a surface check has no reference (for example a structural predicate), the spotlight labels it
-`actual (reference not supplied)` and shows the actual pane alone; it never constructs a matching reference.
-A malformed or changed snapshot fails the case. A case with no picture has no hash field.
-Snapshot hashing and publication run after the case timer stops. The transported picture includes its
-comparison bound; the spotlight prints that bound. Readings come from a hash-verified transport of
-the exact emitted serial VALUE lines, independently of the lossy live strip. A case with no VALUE
-shows its measured execution time; a skipped case has no fabricated zero-time reading.
-A picture takes priority over timing data, so its input overlay cannot overlap the timing plot.
-Input headings and legends describe a pointer trail only when pointer samples are present; event-only
-cases use a neutral events label. Wrapped labels keep words intact and show an ellipsis when truncated. The stage composes only between cases, never in a
-measured case window, except for its panel cursor while a case runs with the display left to the stage, and the frames a live
-check asks it to draw (§23.9). Each result is drawn immediately after collection and verification, before
-starting another case. `opt/breenix/pace` is an optional unsigned 32-bit millisecond boot value;
-`scripts/boot-interactive.sh --mode suite --suite breengel --pace MS` supplies it through fw_cfg
-and `run.sh --parallels|--vmware --suite breengel --pace MS` supplies `/etc/breenix/pace` on its
-private boot disk. Zero or absence adds no hold. The runner applies pace only to the `breengel` suite, even in a sequence; other suites ignore it.
-A present fw_cfg value, including zero, overrides the staged file. The ARM64 QEMU launcher rejects
-holds that reach its serial-idle or 120-second classified-progress budget, or leave less than 60 seconds in the suite deadline for
-boot, execution, rendering and the finale; use an explicit larger deadline for a longer watch.
-Paced START records carry `pace_ms=MS`, and Vigil's profile contains `pace-MSms`.
-The runner sleeps only after the completed spotlight has been presented, outside all case timers,
-case deadlines and timing samples, with its SHOW mutex released. Elapsed UI time includes the holds.
-The finale preserves the last judged picture on an all-pass run as well as the first failure
-on a failed run. A stage error fails the affected case and preserves the serial DONE record.
-
-The stage validates boundary 4 on GPU backends 4 and 5, and boundary 5 on native
-backend 6 under G27, without drawing a caption. Both rows accept only flags 1 or 3.
-`panel/boundary-notice` retains its case identity and checks that observation combination
-and the empty footer.
-An unknown or inconsistent backend/flags/boundary combination is an error, never a stronger observation.
-The live showcase checks arm the matching fault, require its detection, disarm it and require the clean result:
-12 `stage-lie`, 13 `stage-substitute-frame`, 14 `stage-draw-in-window`, 15 `ribbon-drop-stage`.
-Input and measurement spotlights independently detect point-13 substitution, as do picture panes;
-a changed thumbnail cannot satisfy their detection checks. Live checks also inspect the picture input
-overlay, verdict, category headings and empty footer, with individual pixel substitutions in each region.
-
-### 23.9 Display custody during a run
-
-The stage holds the display from the first case to the last. It does not give the display
-back before a case: the case's own takeover nests above the stage on the ownership stack, so
-the stage's frame stays on the screen until the case presents, and when the case's process
-ends the stack restores the stage's frame. An owner that took the display without presenting
-was shown the frame below it, so that frame is what the restore binds. The console does not
-show between cases. Five cases start above the kernel's screen instead, and for them alone
-the stage gives the display back before the case: `composition/ownership-stack`, whose
-property is the stack's four-owner depth, `panel/kernel-screens` and `panel/boot-ribbon`,
-whose property is the kernel's screen itself, and `isolation/seat-unowned-refused` and
-`isolation/seat-owner-admitted`, whose property includes the first mode set, which only an
-empty stack admits. A case that presents a full-screen scanout (the
-composition and scanout cases, whose readback judges the device pixels of the whole mode,
-section 20) shows it while it owns the display, and the stage's next frame follows when it
-ends. After the five cases above the kernel's screen the stage takes the display back and
-shows its last frame as soon as the case's process ends, before collecting its result.
-
-The stage's compositor draws the panel cursor: the compositor's arrow sprite
-(§18) at the pointer, read with system call 413, once the pointer has moved from where it
-was when the stage made its GPU objects. Every stage frame shows it there. While
-`panel/cursor-restore` or `panel/cursor-trail-detected` runs, the display stays with the
-stage (the case's process does not take it over), and the stage follows the pointer on its
-live-strip ticks: it restores the old footprint from the stage frame, draws the cursor at the
-pointer and presents. Point 10 stops the restores from the cursor's next move until the
-stage's next frame. These presents, only when the pointer moved, and the live checks' frames
-below are the only presents the stage makes inside a measured window.
-
-The live checks `panel/judged-frame-shown`, `panel/serial-agreement`, `panel/quiet-window` and
-`panel/boundary-notice` judge the stage's own frames. GPU handles are not inherited across
-fork, so the case's process does not draw the stage: the display stays with the stage, the
-case sends the runner the variant it judges (the finale, whether the first failure is kept,
-the judged frame and the selected entry's stamp, record, timing, input and reading) over a
-pipe, the runner draws and presents it with its own context, canvas, atlas and panes, and the
-case reads the scanout back with `SCANOUT_READBACK`. A frame the check makes itself has at
-most 16 pixels; the runner draws its panes as one solid rectangle per source pixel, and, for
-a failing entry, its expected and difference panes the same way. No picture is uploaded for
-a live check, and the case's process holds no stage context, so its timed window contains no
-context warm-up and no redraw of the run's history.
-
-## 24. Helpers and boots
-
-- `/usr/local/test/bin/kiosk_test` is a test compositor: it claims the compositor, places windows where its
-  command pipe tells it, composes on the GPU core after render completion and writes events
-  through `WRITE_EVENTS`. Composing automatically, it sleeps on its commands and its scene descriptor
-  (section 19.2). `composed <id>` returns the window's commit in its latest successful composite's record,
-  and `warm <ms>` makes its compositor and waits for each context of its process to finish its catalog
-  warm-up. `gpu-counters` returns the helper's actual GPU counters;
-  `gpu-private-scanout` retains and presents a real private target for the foreign-sample
-  negative control; its handle and device binding are distinct identities.
-  `gpu-scanout <guest-file>` performs target-0 device readback as its display owner and
-  publishes dimensions, record v2 and pixels, with exact status/reason on failure.
-  `/usr/local/test/bin/raw-window_test` is a client that uses the raw system calls without Breengel. The
-  `windows`, `isolation`, `composition`, `events` and `scanout` cases create their helpers through
-  `breenix_suite::suite::spawn`.
-- Each case's limit is the runner's 10 s, except `font-parser/corpus`, `inflate/byte-split`,
-  `png-decode/independent-fixtures`, `windows/churn` and `composition/present-rate`, which have 20 s
-  (plan §19). `composition/irq-bound` arms irq-hold only once its own contexts and the compositor's
-  have finished their catalog warm-up, and its 10 s starts then, as gpu's
-  `textures/upload-visibility` does (gpu.md ruling 52); the runner and host bound the warm-up.
-- The suite's gate timeout on every target is 900 s.
+In Breenix's copy.
 
 ## 25. Error numbers
 
-The kernel returns Linux's errno values on both architectures: EPERM 1, ENOENT 2, ESRCH 3, EINTR 4, EIO 5,
+The numbers are Linux's, on every system: EPERM 1, ENOENT 2, ESRCH 3, EINTR 4, EIO 5,
 EAGAIN 11, ENOMEM 12, EACCES 13, EFAULT 14, EBUSY 16, ENODEV 19, EINVAL 22, EMFILE 24, ENOSYS 38, ETIMEDOUT 110, EDQUOT 122.
-
-B40 reset recovery: a device reset loses the stage's GPU pictures. Only after its
-context reports RESET may the runner reconstruct retained thumbnails and panes from
-its verified CPU pixels. These uploads are recovery, never new picture provenance;
-UPLOADS reports recovery_bytes, device_resets and failure_artifact_bytes separately,
-and the finale reconciles all Fixture bytes against those categories. A quarantine
-or mode change does not authorize CPU picture reconstruction. The live
-judged-frame-shown check must compare at least one published GPU entry, including
-in a panel-only run. A pane retains its verified frame from drawn() through display
-publication, so a reset in that interval cannot silently omit it.
-
-After the finale's five-second hold the runner releases its picture snapshots,
-readback buffer, painter, caches, contexts and unused targets before recording
-reclamation. The display core retains the bound scanout, preserving the finale.
-The memory record and its 48-page allowance remain unchanged; OWNERS lines report
-the stage's CPU pictures and GPU context/resource/backing/copy totals at the
-before, finale and retired boundaries.
