@@ -1,7 +1,7 @@
 # How Breenix takes this repository
 
 [Breenix](https://github.com/ryanbreen/breenix) still has copies of its own of these libraries, under `libs/`. This page has the steps by
-which it takes them from here, as it takes Wonderland and Gus Kit: a checkout that links lead to. All of it was tried once in a build
+which it takes them from here, as it takes Wonderland and Gus Kit: a checkout that links lead to. Steps 1 to 3, 5 to 8, and 11 were tried once in a build
 folder of Breenix, on its commit `a6198373ecbf`, and nothing was merged. After these steps its desktop, its programs, its suite, Gus Kit, and this
 repository's example build for ARM64, and so does its kernel. Its tests that read or include the libraries pass, but for three that need a
 Linux container and were not run. Built for x86-64, the example drew its first frame on a computer that runs Breenix, and the file is the same, byte for byte, as
@@ -46,7 +46,7 @@ In Breenix:
 8. Remove `scripts/host-test-graphics.sh` with its part of `scripts/host-checks.py`, and the entries of `libgfx-ref` in `scripts/frozen-copies.json` and
    `.gitattributes`. The libraries' own tests run here.
 9. In `tools/bdev`, know a third checkout beside `WONDERLAND` and `GUSKIT`. A program has to be built again when a library that it uses changed between two
-   commits of this repository, and the kernel when `console-font` or `libpixcheck` did, which `IMAGE_INPUTS` lists. This step and the next were **not** tried.
+   commits of this repository, and the kernel when `console-font` or `libpixcheck` did, which `IMAGE_INPUTS` lists. This is the largest of the three steps that were not tried.
 10. In `scripts/gate-artifacts.py`, list this checkout's files, as it does for Gus Kit.
 11. Bring every `Cargo.lock` up to date that names one of the libraries. Only `breengel-system` is new in them.
 
