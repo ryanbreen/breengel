@@ -1,0 +1,14 @@
+[package]
+name = "breengel"
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+description = "Windows, events, and the app runner of BreenGL"
+
+[dependencies]
+libjson = { path = "../libjson" }
+libfont = { path = "../libfont" }
+libgfx = { path = "../libgfx" }
+libbui = { path = "../libbui" }
+libclipboard = { path = "../libclipboard" }
+breengel-system = { path = "../system" }

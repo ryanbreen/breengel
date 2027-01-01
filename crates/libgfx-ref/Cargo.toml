@@ -1,0 +1,11 @@
+[package]
+name = "libgfx-ref"
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+description = "The CPU reference for drawing: what the pictures of a device are compared with"
+
+[dependencies]
+console-font = { path = "../console-font" }
+libfont = { path = "../libfont" }
+libgfx-pixel = { path = "../libgfx-pixel" }

@@ -1,0 +1,11 @@
+[package]
+name = "bgl"
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+description = "The encoder of the drawing command stream"
+
+[dependencies]
+breengel-system = { path = "../system" }
+libfont = { path = "../libfont" }
+libimg = { path = "../libimg" }

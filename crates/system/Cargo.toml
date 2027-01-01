@@ -1,0 +1,9 @@
+[package]
+name = "breengel-system"
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+description = "What BreenGL asks of a system, for macOS: its graphics device, windows, events, clock, clipboard, drags, folders, and fonts"
+
+[dependencies]
+breengel-stream = { path = "../stream" }

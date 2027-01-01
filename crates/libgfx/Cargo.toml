@@ -1,0 +1,14 @@
+[package]
+name = "libgfx"
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+description = "Drawing: surfaces, shapes, pictures, and text"
+
+[dependencies]
+libfont = { path = "../libfont" }
+libimg = { path = "../libimg" }
+bgl = { path = "../bgl" }
+breengel-system = { path = "../system" }
+libgfx-pixel = { path = "../libgfx-pixel" }
+console-font = { path = "../console-font" }

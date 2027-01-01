@@ -1,0 +1,7 @@
+[workspace]
+resolver = "2"
+members = ["crates/*"]
+exclude = ["breenix"]
+
+[profile.release]
+debug = "line-tables-only"
