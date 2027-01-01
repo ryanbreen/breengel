@@ -101,7 +101,8 @@ impl Shortcut {
         if policy == Primary::Command && input.ctrl {
             return false;
         }
-        let Some(typed) = typed(input) else { return false };
+        // Without Shift a mark is the key's own, as `&` is on a French keyboard, and no digit.
+        let Some(typed) = typed_as(input, input.shift) else { return false };
         if self.key == b'+' {
             return typed == b'=' || typed == b'+';
         }
@@ -185,17 +186,21 @@ pub fn window_action(input: &KeyInput) -> Option<WindowAction> {
 }
 
 /// The character typed with a shortcut, as its key's unshifted base: Control's control
-/// bytes become their letters, letters fold to lowercase, and with Shift held US punctuation
-/// folds to its key. Without Shift it is the key's own, as `&` is on a French keyboard.
-/// Navigation keys and empty text give no character.
+/// bytes become their letters, letters fold to lowercase, and shifted US punctuation folds
+/// to its key. Navigation keys and empty text give no character.
 pub fn typed(input: &KeyInput) -> Option<u8> {
+    typed_as(input, true)
+}
+
+/// As `typed`, with punctuation folded only where `shifted` says that Shift made it.
+fn typed_as(input: &KeyInput, shifted: bool) -> Option<u8> {
     if !matches!(input.key, Key::Char | Key::Space) {
         return None;
     }
     let &byte = input.text.as_bytes().first()?;
     Some(match byte {
         1..=26 => b'a' + byte - 1,
-        _ if input.shift => base(byte),
+        _ if shifted => base(byte),
         _ => byte.to_ascii_lowercase(),
     })
 }
