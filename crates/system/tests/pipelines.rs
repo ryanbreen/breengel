@@ -305,9 +305,9 @@ fn the_device_draws_what_the_catalog_says() {
                 let mut read = vec![0; (4 * W * H) as usize];
                 let result = gpu::readback(target, [0, 0, W as u32, H as u32], &mut read, 4 * W as u32, &mut [0; abi::record::SIZE]);
                 assert_eq!(result, 0);
-                let order = if target_format == format::B8G8R8A8 { [2, 1, 0, 3] } else { [0, 1, 2, 3] };
                 for (i, (got, want)) in read.chunks(4).zip(&pixels).enumerate() {
-                    let got = order.map(|c| i128::from(got[c]));
+                    // Blue first, whatever order the target has.
+                    let got = [2, 1, 0, 3].map(|c| i128::from(got[c]));
                     assert_eq!(got, *want, "round {round}, pipeline {pipe} {a:?} color {color:#x} in {rect:?}, at {}, {}", i as i128 % W, i as i128 / W);
                 }
             }

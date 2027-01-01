@@ -92,6 +92,8 @@ pub struct TextField {
     press: Option<(u64, i32, i32, Unit)>,
     /// While the button is held: what the drag selects by, and the characters it began with.
     drag: Option<(Unit, usize, usize)>,
+    /// What an input method is composing at the caret, and the part of it, in bytes, that it changes now.
+    marked: Option<(String, (usize, usize))>,
 }
 
 /// The field's characters as they are measured: where each starts, or a secret's dots.
@@ -155,6 +157,7 @@ impl TextField {
             last_edit: Edit::Other,
             press: None,
             drag: None,
+            marked: None,
         }
     }
     /// For a password: dots on the screen, only a length in the UI tree, no copying, no undo,
@@ -235,6 +238,35 @@ impl TextField {
     }
     pub fn scroll_offset(&self) -> usize {
         self.scroll
+    }
+    /// Show what an input method is composing, underlined at the caret, which is not in the text yet.
+    /// Empty text ends that. `selected` is the part that the user is choosing now, in bytes.
+    pub fn set_marked(&mut self, text: &str, selected: (usize, usize)) {
+        self.marked = (!text.is_empty() && matches!(self.content, Content::Plain(_))).then(|| (text.into(), selected));
+        self.redraw = true;
+    }
+    /// The field with what is being composed in its text, as it is drawn, and where that is.
+    fn composed(&self) -> Option<(Self, usize, usize)> {
+        let (marked, (_, chosen)) = self.marked.as_ref()?;
+        let from = self.cursor.min(self.anchor);
+        let chars = |text: &str| text.chars().count();
+        let mut text: String = self.text().chars().take(from).collect();
+        text.push_str(marked);
+        text.extend(self.text().chars().skip(self.cursor.max(self.anchor)));
+        let mut field = Self::new(self.rect, usize::MAX);
+        field.content = Content::Plain(text);
+        (field.size, field.theme, field.scroll) = (self.size, self.theme, self.scroll);
+        (field.focused, field.enabled, field.error) = (self.focused, self.enabled, self.error);
+        field.cursor = from + marked.get(..*chosen).map_or(chars(marked), chars);
+        field.anchor = field.cursor;
+        field.reveal();
+        Some((field, from, from + chars(marked)))
+    }
+    /// Where the caret is, for the list that an input method opens beside it.
+    pub fn caret(&self) -> Rect {
+        let composed = self.composed();
+        let x = composed.as_ref().map_or(self, |(field, ..)| field).cursor_x();
+        Rect::new(x, self.rect.y + self.rect.h / 4, 1, self.rect.h / 2)
     }
     pub fn cursor_x(&self) -> i32 {
         self.text_x() + self.line(&self.theme).width(self.scroll, self.cursor)
@@ -609,6 +641,17 @@ impl TextField {
     // ---- Drawing ----
 
     pub fn draw(&self, fb: &mut FrameBuf, theme: &Theme) {
+        if let Some((field, from, to)) = self.composed() {
+            field.draw(fb, theme);
+            let (line, x) = (field.line(theme), field.text_x());
+            let (from, to) = (from.max(field.scroll), to.max(field.scroll));
+            let left = x + line.width(field.scroll, from);
+            let right = (x + line.width(field.scroll, to)).min(x + field.room());
+            let high = text::line_height_at(line.size, theme);
+            let y = self.rect.y + (self.rect.h + high) / 2;
+            shapes::fill_rect(fb, left, y.min(self.rect.bottom() - 3), right - left, 1, theme.text_primary);
+            return;
+        }
         if theme.radius <= 0 {
             return self.draw_square(fb, theme);
         }

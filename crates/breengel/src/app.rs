@@ -163,7 +163,8 @@ struct Mono {
 }
 
 impl Ui {
-    fn new((width, height): (u32, u32), scale: u32, window: u64) -> Self {
+    /// The runner makes one for its window. A test or a measurement makes its own, for window 0.
+    pub fn new((width, height): (u32, u32), scale: u32, window: u64) -> Self {
         let mut ui = Self {
             focus: FocusChain::new(),
             capture: PointerCapture::default(),

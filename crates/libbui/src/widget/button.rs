@@ -85,6 +85,9 @@ impl Button {
     pub fn set_label(&mut self, label: impl AsRef<[u8]>) {
         self.label = widget::name(label.as_ref());
     }
+    pub fn set_rect(&mut self, rect: Rect) {
+        self.rect = rect;
+    }
     /// The width that shows the whole label with the look's space beside it, and no less than
     /// the look's narrowest button.
     pub fn preferred_width(&self, theme: &Theme) -> i32 {

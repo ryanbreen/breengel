@@ -148,3 +148,14 @@ fn a_dialogs_field_takes_drags_and_the_clipboard() {
     d.key(&cmd("v"));
     assert_eq!(d.text(0), "sketch.pngsketch.png");
 }
+
+#[test]
+fn what_an_input_method_composes_is_shown_and_not_in_the_text() {
+    let mut f = field("ab");
+    let before = f.caret();
+    f.set_marked("xyz", (0, 3));
+    assert_eq!(f.text(), "ab");
+    assert_eq!(f.caret().x, field("abxyz").caret().x);
+    f.set_marked("", (0, 0));
+    assert_eq!((f.text(), f.caret()), ("ab", before));
+}

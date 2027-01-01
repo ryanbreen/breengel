@@ -116,7 +116,8 @@ impl Context {
         data_bytes: u32,
         instances: &[Instance],
     ) {
-        if !draw::blended(pipeline) {
+        // Only a device that blends the instances of a draw in any order needs them apart.
+        if gpu::BLENDS_IN_ORDER || !draw::blended(pipeline) {
             draw::encode(
                 self.out(),
                 pipeline,
@@ -128,6 +129,19 @@ impl Context {
             );
             return;
         }
+        self.draw_apart(pipeline, color, texture, buffer, data_bytes, instances);
+    }
+
+    /// Draw `instances` in order, in as few commands as have no overlap within them.
+    fn draw_apart(
+        &mut self,
+        pipeline: u32,
+        color: u32,
+        texture: u64,
+        buffer: u64,
+        data_bytes: u32,
+        instances: &[Instance],
+    ) {
         let clip = self.clips.last().copied().unwrap_or(self.bounds);
         let rects: Vec<_> = instances.iter().enumerate().filter_map(|(n,i)| {
             let r = intersect(intersect(i.rect, clip), self.bounds);
@@ -355,7 +369,7 @@ mod tests {
         let mut c=ManuallyDrop::new(Context { handle:0,words:Vec::new(),handed:core::cell::Cell::new(false),clips:Vec::new(),bounds:[0,0,16,16] });
         let instances:Vec<_>=[[0,0,4,4],[4,0,8,4],[3,0,5,4],[8,0,10,4]].into_iter()
             .map(|rect|Instance {rect,params:[0;16]}).collect();
-        c.draw(pipeline::OVER,0,1,0,0,&instances);
+        c.draw_apart(pipeline::OVER,0,1,0,0,&instances);
         let len=c.words[1] as usize;
         assert_eq!(c.words[9],2);
         assert_eq!(c.words[len+9],2);
@@ -367,7 +381,7 @@ mod tests {
     fn text_sized_disjoint_batch_remains_one_draw() {
         let mut c=ManuallyDrop::new(Context {handle:0,words:Vec::new(),handed:core::cell::Cell::new(false),clips:Vec::new(),bounds:[0,0,16384,4]});
         let instances:Vec<_>=(0..65536).map(|n|Instance {rect:[n%16384,n/16384,n%16384+1,n/16384+1],params:[0;16]}).collect();
-        c.draw(pipeline::OVER,0,1,0,0,&instances);
+        c.draw_apart(pipeline::OVER,0,1,0,0,&instances);
         assert_eq!(c.words[9],65536);
         assert_eq!(c.words.len(),c.words[1] as usize);
     }
