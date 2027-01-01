@@ -3,7 +3,9 @@
 [Breenix](https://github.com/ryanbreen/breenix) still has copies of its own of these libraries, under `libs/`. This page has the steps by
 which it takes them from here, as it takes Wonderland and Gus Kit: a checkout that links lead to. All of it was tried once in a build
 folder of Breenix, on its commit `a6198373ecbf`, and nothing was merged. After these steps its desktop, its programs, its suite, Gus Kit, and this
-repository's example build for ARM64, and so does its kernel.
+repository's example build for ARM64, and so does its kernel. Its tests that read or include the libraries pass, but for three that need a
+Linux container and were not run. Built for x86-64, the example drew its first frame on a computer that runs Breenix, and the file is the same, byte for byte, as
+the one from macOS (`breengel-example --picture FILE`). Breenix's own suite was not run on the new libraries.
 
 Until then the copies are the ones that count. What changes in them goes here too, or it is lost on the day of the move.
 
@@ -39,7 +41,7 @@ In Breenix:
 6. Move the tests that need Breenix's files to `tools/ui-host-tests/tests`: `uitest_app`, `uitest_keyboard`, the launcher's part of `rows`, the window
    title's part of `look`, `boot_producers` and `stage` of `libgfx-ref`, and `store` of `libclipboard`.
 7. Change the tests that read a library's source: `font_scratch_packing`, `gfx_batch_order`, `gfx_device_contention`, `ui_tree_page`,
-   `window_dispatch_diagnostic`, `scaled_blit_admission`, and `blauncher_present`. The lock is in `libs/system/src/shared/slot.rs` now, a window's
+   `window_dispatch_diagnostic`, `scaled_blit_admission`, `blauncher_present`, and `input_watermark_order`. The lock is in `libs/system/src/shared/slot.rs` now, a window's
    tree pages and its frame's time are in `libs/system/src/window.rs`, and a stand-in for the system is a stand-in for `breengel-system`.
 8. Remove `scripts/host-test-graphics.sh` with its part of `scripts/host-checks.py`, and the entries of `libgfx-ref` in `scripts/frozen-copies.json` and
    `.gitattributes`. The libraries' own tests run here.
