@@ -51,7 +51,7 @@ macro_rules! commands {
         let mut with = |pipeline: u32, texture: u64, params: &[u32]| {
             let mut p = [0; 16];
             p[..params.len()].copy_from_slice(params);
-            let instances = [draw::Instance { rect: [100, 100, 130, 120], params: p }, draw::Instance { rect: [200, 100, 230, 120], params: p }];
+            let instances = [draw::Instance { rect: [100, 100, 130, 120], params: p }, draw::Instance { rect: [132, 100, 162, 120], params: p }];
             draw::encode(&mut out, pipeline, 0xff80_8080, texture, 0, 0, &instances);
         };
         with(1, TEXTURE, &[0u32.wrapping_sub(100), 0u32.wrapping_sub(100)]);

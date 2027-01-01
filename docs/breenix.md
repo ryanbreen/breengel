@@ -68,8 +68,9 @@ Everything else compiles as it is. `libbreenix` stays what Breenix's programs us
 ## What it costs there
 
 Nothing for each command: `breenix/system` passes the kernel's calls on with `pub use`, so a command stream goes from the library to the kernel as
-before, with no allocation and no copy between. `tests/agreement.rs` there checks that this repository's validator of streams and the kernel's
-say the same about 50,000 streams with something changed in each.
+before, with no allocation and no copy between. `tests/agreement.rs` there compares this repository's validator of streams with the kernel's on
+50,000 streams with something changed in each. This one refuses what the kernel refuses, and two things more: a source rectangle that leaves
+its texture, and a stream that costs more than its limit of work. Where both take a stream, they count the same area for it.
 
 ## Two changes for Gus Kit on a Mac
 
