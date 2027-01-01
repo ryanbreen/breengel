@@ -16,3 +16,6 @@ bu-time = { path = "../../userland/crates/bu-time" }
 
 [dev-dependencies]
 breengel-stream = { path = "../../breengel/crates/stream" }
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(target_os, values("breenix"))'] }

@@ -19,8 +19,19 @@ mod shared {
     pub mod tree_page;
 }
 
-pub use libbreenix::{errno, error, image, input, io, process, time, types, ui_clock};
+pub use libbreenix::{errno, error, image, input, io, time, types, ui_clock};
 pub use shared::{counting, memory, slot, tree_page};
+
+/// The running process.
+pub mod process {
+    pub use libbreenix::process::*;
+
+    /// On another system, where tests of Breenix's run, a call of its kernel would end the test.
+    #[cfg(not(target_os = "breenix"))]
+    pub fn getpid() -> Result<libbreenix::types::Pid, libbreenix::error::Error> {
+        Ok(libbreenix::types::Pid::from_raw(std::process::id().into()))
+    }
+}
 
 /// The device: system call 416, with the kernel's own command stream.
 pub mod gpu {

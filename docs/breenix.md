@@ -30,12 +30,12 @@ In Breenix:
    `libimg`, `libimg-encode`, `libjson`, and `libpixcheck`, and make the links above. Ignore `breengel` as `guskit` is ignored where a
    script lists files.
 2. In the `Cargo.toml` at the top, take `libs/libclipboard` out of `members`, and add `breengel`, `libs/system`, `libs/breengel`, `libs/bgl`,
-   `libs/libbui`, and `libs/libclipboard` to `exclude`. Add `breengel-system = { path = "libs/system" }` to `dev-dependencies`: some tests include a
-   library's file, and it names that crate.
+   `libs/libbui`, and `libs/libclipboard` to `exclude`. Add `breengel-system = { path = "libs/system" }` to `dev-dependencies`, and with its own path to
+   `tools/ui-host-tests` and `tools/gfx-refgen`: they include files of the libraries, which name that crate.
 3. In `scripts/lanes.py`, add `'breengel': 'breengel'` to `LINKS` and `'breengel': 'BreenGL'` to `TITLES`. `BREENGEL` then names the repository, as
    `GUSKIT` does.
 4. In `userspace/programs/build.sh`, fetch a checkout that is missing, as the two lines above it do.
-5. Change the programs in the seven places below.
+5. Change the programs in the places below.
 6. Move the tests that need Breenix's files to `tools/ui-host-tests/tests`: `uitest_app`, `uitest_keyboard`, the launcher's part of `rows`, the window
    title's part of `look`, `boot_producers` and `stage` of `libgfx-ref`, and `store` of `libclipboard`.
 7. Change the tests that read a library's source: `font_scratch_packing`, `gfx_batch_order`, `gfx_device_contention`, `ui_tree_page`,

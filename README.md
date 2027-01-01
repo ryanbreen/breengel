@@ -11,7 +11,7 @@ It is written in Rust with no third-party crate. It reads TrueType fonts, PNG, a
 | | |
 | --- | --- |
 | Breenix | everything. Breenix still builds from its own copy, and [docs/breenix.md](docs/breenix.md) has the steps for taking this one |
-| macOS on Apple silicon | windows, the menu bar, full screen, light and dark, Retina, touchpads, input methods, the clipboard, and drags to and from other programs |
+| macOS on Apple silicon | windows, the menu bar, full screen, light and dark, Retina, touchpads, input methods, and the clipboard. Drags to and from other programs are written, and not tried yet |
 | Linux, FreeBSD | not yet. [docs/backends.md](docs/backends.md) says what each needs |
 
 ## Try it on a Mac
