@@ -23,7 +23,8 @@ cargo run --release -p breengel-bundle -- breengel-example --name "BreenGL Examp
 open "target/apps/BreenGL Example.app"
 ```
 
-`breengel-bundle` makes a Mac application of any program in the workspace, with a signature that only your own Mac trusts.
+`breengel-bundle` makes a Mac application of any program in the workspace, with a signature that only your own Mac trusts. It replaces
+only an application that it made itself, with the same identifier, and only once the new one is finished.
 
 ## Write a program
 
@@ -38,6 +39,9 @@ one system.
 - `bgl`: the device, as a [stream of commands](docs/stream.md)
 
 A program that has one look of its own, light or dark, says so with `breengel::look::keep`.
+
+In a workspace of your own, set `overflow-checks = true` in the release profile, as this one does. The setting of a library's workspace does
+not count there.
 
 ## Check that the pixels are right
 

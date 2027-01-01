@@ -5,3 +5,5 @@ exclude = ["breenix"]
 
 [profile.release]
 debug = "line-tables-only"
+# A number that runs over ends the program in a release too, as in a test.
+overflow-checks = true
