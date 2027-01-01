@@ -168,7 +168,7 @@ fn draw_mark(fb: &mut FrameBuf, at: &Rect, good: bool, back: Color, ink: Color) 
     if good {
         return group::draw_check(fb, x, y, side, ink);
     }
-    // The stroke has the parity of the disc, so it is centerd on it.
+    // The stroke has the parity of the disc, so it is centered on it.
     let stroke = (side / 7).max(2);
     let stroke = stroke + (stroke + side) % 2;
     let left = x + (side - stroke) / 2;

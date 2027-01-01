@@ -181,7 +181,7 @@ impl Stepper {
 /// A minus, or a plus, in the middle of `r`.
 fn draw_sign(fb: &mut FrameBuf, r: Rect, plus: bool, ink: Color, theme: &Theme) {
     let s = fb.ui_scale() as i32;
-    // The bar and the stroke have the parity of the box, so both arms are centerd on it.
+    // The bar and the stroke have the parity of the box, so both arms are centered on it.
     let even = |n: i32, of: i32| n + (n + of) % 2;
     let (w, h) = (r.w * s, r.h * s);
     let weight = even((3 * s / 2).max(1), h);

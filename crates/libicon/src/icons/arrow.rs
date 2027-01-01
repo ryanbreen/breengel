@@ -143,7 +143,7 @@ impl Icon for ArrowIcon {
             let ox = (self.stretch_x.value * size as f32) as i32;
             let dir = if self.forward { 1 } else { -1 };
 
-            // Arrow shaft: horizontal line from left edge to right edge, centerd vertically.
+            // Arrow shaft: horizontal line from left edge to right edge, centered vertically.
             let shaft_y = cy;
             let left_x = cx - s * 45 / 100 + ox;
             let right_x = cx + s * 45 / 100 + ox;

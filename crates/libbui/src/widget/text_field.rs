@@ -698,7 +698,7 @@ impl TextField {
             text::draw_label_at(fb, text.part(self.scroll, last).as_bytes(), r.x + pad, &r, size, ink, theme);
         }
         if focused && self.selection().is_none() {
-            // Before the first character with a gap, after the last, or centerd between two, clear
+            // Before the first character with a gap, after the last, or centered between two, clear
             // of both.
             let back = if self.cursor == 0 { 2 * s } else if self.cursor == text.len { 0 } else { s / 2 };
             libgfx::shapes::fill_rect(fb, to(self.cursor) - back, top, s, high * s, theme.text_primary);

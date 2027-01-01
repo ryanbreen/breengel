@@ -1,5 +1,5 @@
 //! A modal dialog: a bold title, a line of explanation, optional text fields,
-//! and a row of buttons, on a floating panel centerd over its window, which it dims. While a
+//! and a row of buttons, on a floating panel centered over its window, which it dims. While a
 //! dialog is open its app routes the keyboard and the pointer to it alone, so the window behind
 //! takes no input.
 //!
@@ -251,7 +251,7 @@ impl Dialog {
         self
     }
 
-    /// Measure and place everything with `theme`, centerd over `window`, and focus the first
+    /// Measure and place everything with `theme`, centered over `window`, and focus the first
     /// field, or the default button in a dialog without fields.
     pub fn open(mut self, window: Rect, theme: &Theme) -> Self {
         self.theme = *theme;

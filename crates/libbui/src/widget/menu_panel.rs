@@ -516,7 +516,7 @@ pub(crate) fn fill_highlight(fb: &mut FrameBuf, r: &Rect, theme: &Theme, color: 
     }
 }
 
-/// A checked item's mark, a little larger than the check box's, centerd in the logical `cell`.
+/// A checked item's mark, a little larger than the check box's, centered in the logical `cell`.
 fn draw_check(fb: &mut FrameBuf, cell: &Rect, color: Color, theme: &Theme) {
     let s = fb.ui_scale() as i32;
     let side = (theme.check_size + 2) * s;

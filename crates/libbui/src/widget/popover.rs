@@ -16,7 +16,7 @@
 //! p.draw(fb, theme);
 //! ```
 //!
-//! It opens on the side asked for, centerd on the control, or on the opposite side when only
+//! It opens on the side asked for, centered on the control, or on the opposite side when only
 //! that has the room, and moves along the control to stay inside `within`. Where neither has the
 //! room it opens on one of the other two sides, and where no side has it, it covers the control
 //! and has no arrow. A press outside it closes it, one on its own control included, and Escape

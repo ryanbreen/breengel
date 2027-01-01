@@ -152,9 +152,9 @@ impl Icon for HomeIcon {
             }
 
             // Geometry constants (each relative to scaled size s):
-            //   house body: width = 0.8s, height = 0.4s, centerd, bottom at cy + 0.3s
+            //   house body: width = 0.8s, height = 0.4s, centered, bottom at cy + 0.3s
             //   roof: triangle from (cx - 0.4s, cy - 0.1s) to apex (cx, cy - 0.5s) to (cx + 0.4s, cy - 0.1s)
-            //   door: centerd at cx, 0.2s wide, 0.25s tall, bottom at cy + 0.3s
+            //   door: centered at cx, 0.2s wide, 0.25s tall, bottom at cy + 0.3s
             //   chimney: 0.1s wide, 0.2s tall, right side of roof near peak
 
             let body_w = s * 8 / 10;

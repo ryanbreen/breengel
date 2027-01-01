@@ -28,7 +28,7 @@ pub(crate) fn along(after: i32, before: i32, size: i32, lo: i32, hi: i32) -> i32
     start.min(hi - size).max(lo)
 }
 
-/// A `w` by `h` panel `gap` off `anchor`'s `side`, centerd on it, or off the opposite side when
+/// A `w` by `h` panel `gap` off `anchor`'s `side`, centered on it, or off the opposite side when
 /// only that has the room; then moved as little as it must to stay in `room`. Where it would
 /// cover the anchor on both, it goes below or above instead of beside, or right or left instead
 /// of above and below. With the panel comes the side it is on, unless it had to cover the anchor.

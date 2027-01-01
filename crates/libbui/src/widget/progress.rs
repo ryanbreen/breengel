@@ -16,7 +16,7 @@
 //! ```
 //!
 //! Layout, top to bottom inside `rect`: the title (body type), the track (`TRACK` units tall,
-//! rounded, accent fill) with Cancel at its right centerd on it, and the detail line (secondary
+//! rounded, accent fill) with Cancel at its right centered on it, and the detail line (secondary
 //! type); `height()` is how much of `rect` that takes. The
 //! layout follows the active look (`Theme::active`); `draw`'s theme gives the colors and type.
 //! Cancel acts on a release inside it after a press inside it, or on Space or Return while
@@ -176,7 +176,7 @@ impl ProgressBar {
     fn relayout(&mut self) {
         let theme = Theme::active();
         let title = if self.title.is_some() { Self::title_h(theme) } else { 0 };
-        // Cancel is centerd on the track and may reach into the title's and detail's rows,
+        // Cancel is centered on the track and may reach into the title's and detail's rows,
         // whose text stops where the track does.
         let above = if self.cancellable { (theme.control_height - TRACK) / 2 } else { 0 };
         let track_y = self.rect.y + title.max(above);

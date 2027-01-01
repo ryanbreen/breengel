@@ -267,7 +267,7 @@ pub fn wrap(text: &str, width: i32, size: f32, theme: &Theme) -> Vec<String> {
     lines
 }
 
-/// Draw `text` on one line in `rect` at the look's em `size`, its capitals centerd on the
+/// Draw `text` on one line in `rect` at the look's em `size`, its capitals centered on the
 /// middle row, shortened by `fit` when the box is too narrow for it.
 pub fn draw_in(fb:&mut Surface,text:&str,rect:&Rect,align:Align,size:f32,c:Color,theme:&Theme) {
     let text=fit(text,rect.w,size,theme);
@@ -288,16 +288,16 @@ pub fn draw_in(fb:&mut Surface,text:&str,rect:&Rect,align:Align,size:f32,c:Color
     }
 }
 /// The device row the pinned font's em box starts at so that capitals at device `size` are
-/// centerd on `rect`'s middle row.
+/// centered on `rect`'s middle row.
 fn label_top(rect:&Rect,s:i32,size:f32)->i32 {
     let baseline=(rect.y*2+rect.h) as f32*s as f32/2.0+CAPS/2.0*size;
     (baseline-ASCENT*size+0.5) as i32
 }
-/// Draw a one-line label of logical `size` centerd in `rect`, as [`draw_in`] does.
+/// Draw a one-line label of logical `size` centered in `rect`, as [`draw_in`] does.
 pub(crate) fn draw_label(fb:&mut Surface,text:&[u8],rect:&Rect,size:f32,c:Color,theme:&Theme) {
     draw_in(fb,&String::from_utf8_lossy(text),rect,Align::Center,size,c,theme);
 }
-/// Draw a one-line label of logical `size` starting at logical `x`, its capitals centerd on
+/// Draw a one-line label of logical `size` starting at logical `x`, its capitals centered on
 /// `rect`'s middle row (as [`draw_in`] centers them).
 pub fn draw_label_at(fb:&mut Surface,text:&[u8],x:i32,rect:&Rect,size:f32,c:Color,theme:&Theme) {
     if theme.use_bitmap_font {return draw_text(fb,text,x,rect.y+(rect.h-16)/2,c,theme);}
@@ -305,7 +305,7 @@ pub fn draw_label_at(fb:&mut Surface,text:&[u8],x:i32,rect:&Rect,size:f32,c:Colo
     let size=em(size)*s as f32;
     with_fonts(|fonts|fonts.draw(fb,text,x.saturating_mul(s),label_top(rect,s,size),size,c));
 }
-/// Draw `text` in the look's body type with its em centerd in `rect`, shortened by `fit` when
+/// Draw `text` in the look's body type with its em centered in `rect`, shortened by `fit` when
 /// the box is too narrow for it.
 pub fn draw_text_centered(fb:&mut Surface,text:&[u8],rect:&Rect,c:Color,theme:&Theme) {
     let text=String::from_utf8_lossy(text);

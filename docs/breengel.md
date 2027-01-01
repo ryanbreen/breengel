@@ -231,7 +231,7 @@ per radius (`raster/circle-outline`):
 The pixels of `(x, y, w, h)`, except in the four `r × r` corner squares, where `r = min(radius, w / 2, h / 2)`.
 In the top-left square (`x ≤ px < x + r`, `y ≤ py < y + r`) a pixel is drawn when
 `(2(x + r − px) − 1)² + (2(y + r − py) − 1)² ≤ (2r)²`, which tests the pixel's center against the quarter
-circle of radius `r` centerd on the square's inner corner; the other three corners mirror it. `r ≤ 0` is a
+circle of radius `r` centered on the square's inner corner; the other three corners mirror it. `r ≤ 0` is a
 plain `fill_rect`.
 
 ### 5.7 `gradient_v(fb, x, y, w, h, top, bottom)`
@@ -840,8 +840,8 @@ its label in `text_secondary`, its background unchanged, and reports no events.
   mid-hover starts the return from the current amount, never from 0 or 1.
 - **Reset**: after `reset()` an icon draws exactly as a newly built icon of the same kind at the same size and
   position.
-- **Bounds**: an icon drawn centerd at `(cx, cy)` with size `s` writes only inside the square of side
-  `s + 2 × bounds_overflow()` centerd there, in every state, particles included (`icons/bounded`, `settles`,
+- **Bounds**: an icon drawn centered at `(cx, cy)` with size `s` writes only inside the square of side
+  `s + 2 × bounds_overflow()` centered there, in every state, particles included (`icons/bounded`, `settles`,
   `particles-bounded`). `Icon::settled() -> bool` is true once every animation has settled, which happens
   within 2,000 ms of UI time after the last input. A `ParticlePool` never holds more live particles than its
   capacity, and keeps them inside the box given to `ParticlePool::with_bounds`.
@@ -870,7 +870,7 @@ its label in `text_secondary`, its background unchanged, and reports no events.
 
 `icons/assets` compares a 640 × 512 scene, background (12, 19, 31), against
 `frames/icons/assets.png`. Rows are Home, Search, Save and Arrow Forward; columns are Idle,
-HoverIn, Hovering, Pressed and Clicked. Each icon is size 48, centerd at
+HoverIn, Hovering, Pressed and Clicked. Each icon is size 48, centered at
 `(64 + 128 × column, 64 + 128 × row)`. Each cell starts with a fresh icon. Hover input has
 `hovering = true`, `rel_x = rel_y = 0`; all other fields are initially false.
 

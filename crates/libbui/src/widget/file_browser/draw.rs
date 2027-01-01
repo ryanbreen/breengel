@@ -31,7 +31,7 @@ fn plain(label: &[u8], theme: &Theme) -> Vec<u8> {
     s.into_bytes()
 }
 
-/// Draw `label` left-aligned at `x`, centerd on `rect`'s middle row.
+/// Draw `label` left-aligned at `x`, centered on `rect`'s middle row.
 fn put(fb: &mut FrameBuf, label: &[u8], x: i32, rect: &Rect, size: f32, color: Color, theme: &Theme) {
     text::draw_label_at(fb, &plain(label, theme), x, rect, size, color, theme);
 }

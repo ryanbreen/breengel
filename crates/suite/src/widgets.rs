@@ -1135,7 +1135,7 @@ fn widgets_menubar_open() -> CaseResult {
             ),
         )?;
     }
-    // The first row is (13, 48, 190, 36); its label starts 10 in, its 16-unit em centerd.
+    // The first row is (13, 48, 190, 36); its label starts 10 in, its 16-unit em centered.
     let mut want = Guarded::bgrx(sans_width(b"New") as usize*scale, 16*scale);
     want.reset(theme.group.back);
     sans_draw(&mut want.fb(),b"New",0,0,theme.text_primary);

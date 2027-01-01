@@ -56,7 +56,7 @@ pub fn draw(fb: &mut FrameBuf, shortcut: &Shortcut, right: i32, y: i32, color: C
     let key = [shortcut.key_label()];
     let key_x = right - text::text_width(&key, theme);
     text::draw_text(fb, &key, key_x, y, color, theme);
-    // The symbols' squares are centerd on the capitals: DejaVu Sans's capitals run from
+    // The symbols' squares are centered on the capitals: DejaVu Sans's capitals run from
     // 0.2 to 0.93 of the em below the em's top (its cap height 0.73, its ascender 0.93).
     let side = body * SIDE;
     let top = y + units(body * CAP_MIDDLE - side * 0.5);

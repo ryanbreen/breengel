@@ -76,7 +76,7 @@ fn buttons_answer_on_release_and_fields_keep_their_keys() {
 /// A card is as tall as its rows, stands in the middle of it, and ends one
 /// padding below its last row, a trailing gap included.
 #[test]
-fn a_card_is_as_tall_as_its_rows_and_centerd() {
+fn a_card_is_as_tall_as_its_rows_and_centered() {
     let place = |screen: Rect| {
         let mut c = Column::new(300, 20);
         c.row(40);

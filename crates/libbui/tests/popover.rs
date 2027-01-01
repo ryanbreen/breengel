@@ -17,7 +17,7 @@ fn a_popover_opens_beside_its_control_inside_the_window_and_an_outside_press_clo
     for theme in [Theme::active(), &Theme::fixture(), &Theme::alt()] {
         let open = |anchor, side| Popover::open("Colors", anchor, side, (120, 100), WINDOW, theme);
         let middle = Rect::new(180, 140, 40, 20);
-        // Where there is room it is centerd on the control, a gap off the side asked for.
+        // Where there is room it is centered on the control, a gap off the side asked for.
         assert_eq!(open(middle, Side::Right).rect(), Rect::new(220 + Popover::GAP, 100, 120, 100));
         assert_eq!(open(middle, Side::Above).rect(), Rect::new(140, 140 - Popover::GAP - 100, 120, 100));
         // At an edge it turns to the other side, and moves along the control.
