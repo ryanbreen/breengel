@@ -68,13 +68,13 @@ pub mod gpu {
         }
     }
 
-    /// What the kernel counts for a pixel of a pipeline.
+    /// What the kernel counts for a pixel of a pipeline on this device.
     pub fn steps(pipe: u32) -> Option<u64> {
-        abi::stream::steps(pipe)
+        abi::stream::steps(pipe, paints())
     }
     /// What a rectangle counts beside that (`breengel_stream::stream::Rules::depth`).
     pub fn depth(pipe: u32) -> u64 {
-        abi::stream::depth(pipe)
+        abi::stream::depth(pipe, paints())
     }
 
     /// A device of Breenix's may blend the instances of one draw in any order.

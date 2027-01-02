@@ -493,3 +493,44 @@ pub fn painted(side: u32) {
     }
     gone(&made);
 }
+
+/// What a context pays once: the first draw of each kind in it, and the second beside it.
+#[test]
+#[ignore = "a measurement"]
+fn what_the_first_draws_take() {
+    first();
+}
+pub fn first() {
+    const SIDE: u32 = 512;
+    for round in 1..=3 {
+        let made = make(SIDE);
+        let edge = SIDE as i32;
+        let over = |pipe: u32, texture: u64| {
+            let mut words = Vec::new();
+            draw::encode(&mut words, pipe, 0x8040_2010, texture, 0, 0, &[Instance { rect: [0, 0, 64, 64], params: [0; 16] }]);
+            words
+        };
+        let mut all = vec![("SOLID_OVER", over(p::SOLID_OVER, 0)), ("COVERAGE_OVER", over(p::COVERAGE_OVER, made.picture))];
+        for (name, source, flags, texture, block, clips) in paints(SIDE, &made) {
+            let mut words = Vec::new();
+            if clips > 0 { paint::encode_clips(&mut words, &vec![shape(SIDE, 6.0); clips]); }
+            paint::encode(&mut words, source, flags, texture, &block, &[[0, 0, edge, edge]]);
+            all.push((name, words));
+        }
+        for (name, part) in all {
+            let mut words = Vec::new();
+            encode::begin(&mut words, made.large[0]);
+            words.extend(part);
+            let [first, second] = [0, 1].map(|_| {
+                let began = Instant::now();
+                let (error, sent) = gpu::submit(made.context, &words);
+                assert_eq!(error, 0, "{sent:?}");
+                assert_eq!(gpu::wait(made.context, sent.fence, u64::MAX).0, 0);
+                began.elapsed().as_secs_f64() * 1e3
+            });
+            println!("context {round}, {name}: {first:.2} ms, and then {second:.2} ms");
+        }
+        drawn(&made);
+        gone(&made);
+    }
+}
