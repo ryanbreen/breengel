@@ -43,7 +43,7 @@ pub const fn steps(pipe: u32) -> Option<u64> {
     match pipe {
         p::COPY => Some(1),
         p::COPY_SCALED | p::NEAREST_SCALED => Some(8192),
-        p::BOX_FILTER => Some(512),
+        p::BOX_FILTER => Some(TEXEL),
         p::OVER | p::OVER_STRAIGHT => Some(128),
         p::COVERAGE | p::BITMAP_TEXT => Some(256),
         p::CIRCLE_FILL | p::CIRCLE_OUTLINE => Some(2048),
@@ -53,6 +53,13 @@ pub const fn steps(pipe: u32) -> Option<u64> {
         p::COVERAGE_SPANS => Some(8192),
         _ => None,
     }
+}
+/// The work of one texel that `BOX_FILTER` reads.
+const TEXEL: u64 = 512;
+/// The work of one pixel of `BOX_FILTER`, which is the mean of a part of the texture. It takes the sides of the
+/// texture's rectangle and then those of the picture that is made of it, none of which is 0.
+pub const fn box_steps([from_w, from_h, w, h]: [u32; 4]) -> u64 {
+    16384 + from_w.div_ceil(w) as u64 * from_h.div_ceil(h) as u64 * TEXEL
 }
 pub fn overlap(a: [u32; 4], b: [u32; 4]) -> bool {
     a[0] < b[2] && b[0] < a[2] && a[1] < b[3] && b[1] < a[3]

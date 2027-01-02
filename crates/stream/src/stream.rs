@@ -549,8 +549,7 @@ fn each<S: Rules, K: Sink>(words: &(impl Words + ?Sized), resolver: &impl Resolv
                         }
                         steps
                     } else if pipe == pipeline::BOX_FILTER {
-                        let bin = (a[6] as u64).div_ceil(a[2] as u64) * (a[7] as u64).div_ceil(a[3] as u64);
-                        let one = 16384 + bin * weight;
+                        let one = d::box_steps([a[6], a[7], a[2], a[3]]);
                         if one > S::PIXEL { return Err(error::WORK_LIMIT); }
                         area(r).saturating_mul(one)
                     } else { area(r) * weight };
