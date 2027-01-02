@@ -2,10 +2,44 @@
 
 use core::sync::atomic::Ordering;
 use core::time::Duration;
+use std::sync::{Mutex, PoisonError};
 
 pub use crate::shared::more;
 pub use libbreenix::window::*;
 use libbreenix::{errno::Errno, error::Error};
+
+/// The windows that have read events, each with the appearance that it was told of last.
+static TOLD: Mutex<Vec<(u64, u64)>> = Mutex::new(Vec::new());
+
+/// Whether the desktop has another appearance than the window `id` was told of.
+fn has_news(id: u64) -> bool {
+    let changes = crate::desktop::changes();
+    let mut told = TOLD.lock().unwrap_or_else(PoisonError::into_inner);
+    match told.iter_mut().find(|t| t.0 == id) {
+        Some(t) => core::mem::replace(&mut t.1, changes) != changes,
+        None => {
+            told.push((id, changes));
+            false
+        }
+    }
+}
+
+/// The kernel's events, and after them one of Breenix's own, which no compositor sends: the desktop became
+/// a light or a dark one. A window that waits hears of it when its wait ends.
+pub fn read_events(id: u64, out: &mut [abi::WindowEvent], block: bool, timeout_ns: u64) -> Result<usize, Error> {
+    let read = libbreenix::window::read_events(id, out, block, timeout_ns);
+    let n = match read {
+        Ok(n) => n,
+        Err(Error::Os(Errno::ETIMEDOUT)) => 0,
+        Err(_) => return read,
+    };
+    if n == out.len() || !has_news(id) {
+        return read;
+    }
+    out[n] = <abi::WindowEvent as abi::Plain>::ZERO;
+    (out[n].kind, out[n].pressed) = (more::kind::APPEARANCE, crate::desktop::dark().into());
+    Ok(n + 1)
+}
 
 /// The pages that a window's trees go to, one with each of its buffers, and the count of who reads
 /// them.

@@ -523,8 +523,7 @@ impl<'a, A: App> Runner<'a, A> {
                 self.anew = true;
                 Handled::Redraw
             }
-            Event::AppearanceChanged { dark } => {
-                crate::look::appearance(*dark);
+            Event::AppearanceChanged { .. } => {
                 self.anew = true;
                 Handled::Redraw
             }
