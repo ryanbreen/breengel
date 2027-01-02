@@ -48,7 +48,8 @@ A new system is a third crate with the same names. `crates/suite` then says whet
 | `local_time` | the zone, and 12 or 24 hours | the session's zone | `localtime_r` and the user's settings | `localtime_r` |
 | `ui_clock` | one clock for frames, timers, and events | the kernel's, which a test may step | `CLOCK_UPTIME_RAW` | `CLOCK_MONOTONIC`, which the compositor's times use too |
 | `image::read_only` | whether a table is a constant of the program | the program's own ELF header | `mach_vm_region` | `/proc/self/maps`, or `kinfo_getvmmap` on FreeBSD |
-| `process::shut_off` | [no file, network, or other program](breengel.md#28-a-helper-that-is-shut-off-breengelhelper) from here on, for good | `ENOSYS` | the App Sandbox, which the signature asks for, and `setrlimit` | `no_new_privs`, and a filter of system calls or Landlock on Linux. `cap_enter` on FreeBSD |
+| `process::shut_off` | [no file, network, or service](breengel.md#28-a-helper-that-is-shut-off-breengelhelper) from here on, for good, and what stays open | `ENOSYS` | the App Sandbox, which the signature asks for, `setrlimit`, and no Mach port but its own. Drivers stay open | `no_new_privs`, and a filter of system calls or Landlock on Linux. `cap_enter` on FreeBSD |
+| `process::start` | a program that gets one line and nothing else | Rust's `Command`, so also what was opened without `O_CLOEXEC` | `posix_spawn` with `POSIX_SPAWN_CLOEXEC_DEFAULT` | `posix_spawn`, or `fork`, `close_range`, and `execve` |
 | `errno`, `error`, `types`, `io`, `process`, `time`, `memory`, `counting`, `slot`, `tree_page` | small things | libbreenix's | over Rust's standard library | as macOS's. They move up to be shared when there is a second user |
 
 The program's own loop stays in charge on every system: it calls `read_events` when it has nothing to do. macOS wants the

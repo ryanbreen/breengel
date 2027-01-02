@@ -164,7 +164,8 @@ pub mod types {
 pub mod process {
     use super::{error::Error, types::Pid};
 
-    pub use crate::host::shut_off;
+    pub use crate::host::{shut_off, start, Child};
+    pub use crate::shared::open::Open;
 
     pub fn getpid() -> Result<Pid, Error> {
         Ok(Pid::own())

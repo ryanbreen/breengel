@@ -19,8 +19,10 @@ mod queue;
 mod runloop;
 mod tree;
 mod turns;
+mod spawn;
 pub mod ui_clock;
 mod view;
 pub mod window;
 
 pub use confine::shut_off;
+pub use spawn::{start, Child};

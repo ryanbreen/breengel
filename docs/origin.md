@@ -40,7 +40,7 @@ displays. They were typed in as numbers early in Breenix, and the commit does no
 | `breenix/system` | Breenix's calls. Its clipboard, drags, and local time come from Breenix's `libclipboard` and `breengel` |
 | `example`, with its icon and picture | nothing else. Both pictures were drawn by a script |
 | `example-page` | nothing else. The lines of its first page are from the United Nations' Universal Declaration of Human Rights |
-| `breengel/src/helper.rs`, `example-helper` | Apple's pages on the App Sandbox and on helper tools, and macOS's manual pages of `setrlimit` and `sandbox_init` |
+| `breengel/src/helper.rs`, `system/src/mac/confine.rs`, `system/src/mac/spawn.rs`, `example-helper` | Apple's pages on the App Sandbox, on helper tools, and on code signing, its headers of Mach ports, and macOS's manual pages of `setrlimit`, `posix_spawn`, and `sandbox_init` |
 | `bundle` | Apple's pages on bundles, and the layout of an icon file |
 
 What was left behind in Breenix: its drivers, the numbers of its devices, its kernel's interface, and the reviews of its reference pictures.

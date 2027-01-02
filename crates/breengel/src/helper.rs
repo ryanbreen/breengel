@@ -1,6 +1,6 @@
 //! A second program inside an application, for work that should not have the run of the computer: reading a file
 //! that came from somebody else, for example. The two talk over one line, and the helper shuts itself off from files,
-//! the network, and other programs before it reads the first byte.
+//! the network, and the system's services before it reads the first byte. `Open` says what stays open.
 //!
 //! ```no_run
 //! use std::io::{Read, Write};
@@ -9,7 +9,12 @@
 //! fn main() -> std::io::Result<()> {
 //!     let mut line = breengel::helper::line()?;
 //!     // Fonts, and whatever else it needs, are opened here.
-//!     breengel::helper::shut_off().expect("signed by breengel-bundle --helper");
+//!     match breengel::helper::shut_off() {
+//!         // macOS has no way to shut the drivers in its kernel. This helper does its work all the same.
+//!         Ok(()) | Err(breengel::helper::Open::Drivers) => {}
+//!         // It was not signed by `breengel-bundle --helper`, for example.
+//!         Err(open) => return Err(std::io::Error::other(open)),
+//!     }
 //!     let mut file = Vec::new();
 //!     line.read_to_end(&mut file)?;
 //!     line.write_all(b"what it found")
@@ -33,9 +38,10 @@ use std::io;
 use std::os::fd::{AsFd, OwnedFd};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
 
-pub use breengel_system::process::shut_off;
+use breengel_system::process::{self, Child};
+
+pub use breengel_system::process::{shut_off, Open};
 
 /// A helper that runs. It is ended, if it has not ended by itself, when this value goes.
 pub struct Helper {
@@ -47,23 +53,25 @@ pub struct Helper {
 impl Helper {
     /// Whether it has ended, and with success: a helper that a bad file brings down has not.
     pub fn ended(&mut self) -> io::Result<Option<bool>> {
-        Ok(self.child.try_wait()?.map(|status| status.success()))
+        self.child.ended()
     }
 }
 
 impl Drop for Helper {
     fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        let _ = self.child.end();
     }
 }
 
 /// Start the helper of that name: the one in this application, or, for a program that `cargo run` started, the one
 /// that stands beside it, which is not signed, and cannot shut itself off.
+///
+/// The helper gets its end of the line, and nothing else of this program: no other descriptor, no variable, and no
+/// argument. What it prints is thrown away.
 pub fn start(name: &str) -> io::Result<Helper> {
     let own = std::env::current_exe()?;
     let (ours, theirs) = UnixStream::pair()?;
-    let child = Command::new(place(&own, name)).stdin(Stdio::from(OwnedFd::from(theirs))).stdout(Stdio::null()).spawn()?;
+    let child = process::start(&place(&own, name), OwnedFd::from(theirs))?;
     Ok(Helper { line: ours, child })
 }
 

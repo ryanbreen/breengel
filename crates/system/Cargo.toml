@@ -19,3 +19,7 @@ libbui = { path = "../libbui" }
 [[test]]
 name = "appkit"
 harness = false
+
+[[test]]
+name = "shut_off"
+harness = false

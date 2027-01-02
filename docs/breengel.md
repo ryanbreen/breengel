@@ -1190,30 +1190,54 @@ from right to left has them in the order in which they are read, and a field put
 
 ## 28. A helper that is shut off (`breengel::helper`)
 
-A file that came from somebody else can be read in a second program that has no way to do harm with it. `breengel::helper` starts
+A file that came from somebody else can be read in a second program that can do little harm with it. `breengel::helper::start` starts
 one, and the two talk over one line, a `UnixStream`. The helper gets its end from `line()`, opens what it needs, such as fonts, and calls
-`shut_off()` before it reads the first byte.
+`shut_off()` before it reads the first byte. It inherits that line and nothing else: no other descriptor, no variable, and no argument. What it prints is thrown away.
 
-After `shut_off()` returns `Ok`, and for as long as the process lives:
+`shut_off()` says what it did:
+
+| Answer | What it means | What the helper does |
+| --- | --- | --- |
+| `Ok(())` | everything below is shut, and nothing else of the system is open | goes on |
+| `Err(Open::Drivers)` | the same, but for drivers in the system's kernel, which macOS lets no process give back. macOS never gives a better answer | goes on, if its user accepts that |
+| `Err(Open::Some)` | something was not given back that should have been | ends |
+| `Err(Open::All(e))` | nothing has changed: `EPERM` for a program that is not signed as it must be, and `ENOSYS` on Breenix, which has no such call yet | ends |
+
+After `Ok` or `Open::Drivers`, and for as long as the process lives:
 
 - It opens no file, no folder, and no socket. Each try ends with error 24, too many open files.
-- It starts no other process.
-- What was open stays open: the line, a file, and memory, mapped files among it.
-- It can still do what needs no descriptor and the sandbox allows: ask for the size of a file of the system, and make or remove an empty folder in its own
-  container, `~/Library/Containers/ID`.
+- It starts no other process. The sandbox lets it become one of the system's programs, and that one ends before its first line.
+- It finds no service of the system, and the rights to those that it had found are given back. So it opens no address, reads and writes no
+  clipboard, posts no notification, asks no keychain, reads and writes no preferences, sends no Apple event, and does not reach the window server.
+- What was open stays open: the line, a file, and memory, mapped files and shared memory among it. What it had read stays in its memory. It computes, allocates, and starts
+  threads as before.
 
-On macOS two parts of the system do this together. The App Sandbox comes with the signature, and holds from the first instruction: no network, none
-of the user's files, and no service that would reach them for it. `setrlimit` then sets the largest number of open files and of processes to
-zero, which only the superuser raises again. `shut_off()` reads the process's own signature first, and returns `EPERM` with nothing changed if it is
-not in the sandbox or has a right to the network. The program itself does not have to be in the sandbox, and it sees every file as before.
+What a process can still do on macOS after that, if a bad file takes it over:
+
+- **Open drivers of the kernel that the sandbox allows**, which are found without any service: those of keyboards and mice, of surfaces that programs share,
+  of the graphics device, and of power. Some of these act for the whole Mac, such as the state of Caps Lock. This is the way to other programs that stays open.
+- **Ask about the Mac and its user's programs:** the serial number, and where a running program's file is.
+- **Keep the port of the system's guard of tasks**, which is asked who may take hold of another process. Taking hold of one is refused.
+- **Ask for the size of a file**, and make or remove empty folders in its own container, `~/Library/Containers/ID`, with attributes that hold a few words.
+
+So a helper is a good place to read a file, and its answer is still a stranger's: the program checks what comes back over the line.
+
+Three parts of macOS do this together. The App Sandbox comes with the signature, and holds from the first instruction: no network, and none
+of the user's files. `setrlimit` then sets the largest number of open files and of processes to zero, which only the superuser raises again. Last,
+`shut_off()` gives back the process's bootstrap port, by which services are found, and every other right to send to a Mach port that is not its own.
+Two of its ports cannot be given back, neither by the process nor when it is started, and they are what `Open::Drivers` stands for.
+
+Before it changes anything, `shut_off()` asks the kernel whether the process runs in the sandbox, and reads in its signature that it has no other right. A helper that was signed
+without the sandbox, with the value false or a word in its place, or with any right beside it gets `EPERM`. The program itself does not have
+to be in the sandbox, and it sees every file as before. AppKit, Metal, and other frameworks that need a service may end the process after the call, so a helper does without them.
 
 `sandbox_init` once did this in one call. It is deprecated, and its manual page says that a program which is built with the macOS 27 SDK or a later one is
 ended when it makes that call, so BreenGL does not use it.
 
 `breengel-bundle PACKAGE --helper HELPER` builds the package `HELPER`, puts it into `Contents/Helpers/HELPER.app` with the identifier
-`ID.HELPER`, and signs it with the App Sandbox and no other right. `crates/example-helper` is one: it tries the same thirteen things before and
-after `shut_off()`, and `breengel-example --helper` prints what came of them. The first start of a helper on a Mac takes about 0.2 seconds,
-in which the system makes its container, and a later one about 15 ms. Breenix has no such call yet, and there `shut_off` returns `ENOSYS`.
+`ID.HELPER`, and signs it with the App Sandbox and no other right. `crates/example-helper` is one: it tries thirteen things before and
+after `shut_off()`, and `breengel-example --helper` prints what came of them. `crates/system/tests/shut_off.rs` tries more than thirty from inside, each service that the
+sandbox's profile for applications names among them. The first start of a helper on a Mac takes 0.2 to 0.4 seconds, in which the system makes its container, and a later one 40 to 60 ms.
 
 ## 29. What the system shows for a window, and hands to it
 
