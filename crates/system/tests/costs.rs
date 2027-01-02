@@ -199,6 +199,13 @@ pub fn costliest(side: u32, wanted: Option<&str>) -> Duration {
             params[2..4].copy_from_slice(&[1024, 1]);
             draw::encode(w, p::COVERAGE_SPANS, 0, 0, made.glyph, GLYPH, &[Instance { rect: [5, 0, 6, 1], params }]);
         })),
+        ("rows of COVERAGE_SPANS", 65_536, Box::new(move |w, i| {
+            if i == 0 { encode::begin(w, large[0]) }
+            let mut params = [0; 16];
+            params[2..4].copy_from_slice(&[1024, 1]);
+            draw::encode(w, p::COVERAGE_SPANS, 0, 0, made.glyph, GLYPH, &[Instance { rect: [0, 0, 256, 1], params }]);
+        })),
+        ("boxes of BOX_FILTER over all of a texture", 65_536, Box::new(move |w, i| { if i == 0 { encode::begin(w, small[0]) } one(w, p::BOX_FILTER, made.texture, [0, 0, 16, 16], &[0, 0, 16, 16, 0, 0, side, side]) })),
         ("commands BEGIN", 20 << 20, Box::new(move |w, i| encode::begin(w, small[i % 2]))),
     ];
     let color = |side: u32| block(side, &|_| {});
