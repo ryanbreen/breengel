@@ -32,6 +32,11 @@ pub mod process {
     pub fn getpid() -> Result<libbreenix::types::Pid, libbreenix::error::Error> {
         Ok(libbreenix::types::Pid::from_raw(std::process::id().into()))
     }
+
+    /// Breenix has no such call yet.
+    pub fn shut_off() -> Result<(), libbreenix::error::Error> {
+        Err(libbreenix::errno::Errno::ENOSYS.into())
+    }
 }
 
 /// The device: system call 416, with the kernel's own command stream.

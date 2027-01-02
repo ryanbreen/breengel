@@ -41,6 +41,8 @@ pub mod clock;
 pub mod drag;
 pub mod timer;
 pub mod folders;
+#[cfg(target_os = "macos")]
+pub mod helper;
 pub mod job;
 pub mod local_time;
 pub mod font;

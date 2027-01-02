@@ -42,6 +42,9 @@ one system.
 
 A program that has one look of its own, light or dark, says so with `breengel::look::keep`.
 
+A program that opens files from strangers can read them in a [helper that is shut off](docs/breengel.md#28-a-helper-that-is-shut-off-breengelhelper)
+from files, the network, and other programs.
+
 In a workspace of your own, set `overflow-checks = true` in the release profile, as this one does. The setting of a library's workspace does
 not count there.
 

@@ -42,6 +42,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "breengel-example-helper"
+version = "0.1.0"
+dependencies = [
+ "breengel",
+]
+
+[[package]]
 name = "breengel-stream"
 version = "0.1.0"
 

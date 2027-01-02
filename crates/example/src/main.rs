@@ -1,12 +1,15 @@
 //! A window with text, a button, a picture, a moving shape, a field to type in, and a page to scroll.
 //!
-//! Two ways to start it open no window: `--measure` says how long a frame takes at 2560 by 1600, and
-//! `--picture FILE` writes the window's first frame.
+//! Three ways to start it open no window: `--measure` says how long a frame takes at 2560 by 1600,
+//! `--picture FILE` writes the window's first frame, and `--helper` starts the helper of its application, which shuts
+//! itself off and says what it can still do.
 #![forbid(unsafe_code)]
 
 mod measure;
 mod picture;
 mod words;
+
+use std::io::Write;
 
 use breengel::app::{self, App, Ui, UiEvent};
 use breengel::tree::{Flag, Node, Role, Tree};
@@ -270,6 +273,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     match &arguments.iter().map(String::as_str).collect::<Vec<_>>()[..] {
         ["--measure"] => measure::run(),
         ["--picture", file] => picture::run(file),
+        ["--helper"] => Ok(helper()?),
         _ => Ok(app::run("BreenGL", SIZE, &mut Example::new())?),
     }
+}
+
+fn helper() -> std::io::Result<()> {
+    let start = std::time::Instant::now();
+    let mut helper = breengel::helper::start("breengel-example-helper")?;
+    helper.line.write_all(b"hello")?;
+    std::io::copy(&mut helper.line, &mut std::io::stdout())?;
+    println!("{} ms from the start to the end", start.elapsed().as_millis());
+    Ok(())
 }

@@ -35,10 +35,11 @@ displays. They were typed in as numbers early in Breenix, and the commit does no
 | `stream` | the contract, and the numbers of Breenix's own command stream |
 | `libgfx/src/paint.rs`, `libgfx/src/glyphs.rs`, `libgfx/src/matrix.rs`, `libgfx-ref/src/paint.rs` | W3C's CSS Images, CSS Backgrounds and Borders, CSS Transforms, and Compositing and Blending, and the formulas in [stream.md](stream.md) |
 | `libshape` | the OpenType specification with Microsoft's pages on each script, the Unicode Standard's annexes 9 and 24 and its report 51, Adobe's technical notes 5176 and 5177, and Apple's TrueType Reference Manual. Core Text was run beside it, as a program whose answers can be measured |
-| `system` | Apple's reference pages and the names and numbers in its headers, for Metal, AppKit, Core Text, Core Graphics, Core Foundation, and the Objective-C runtime |
+| `system` | Apple's reference pages and the names and numbers in its headers, for Metal, AppKit, Core Text, Core Graphics, Core Foundation, Security, and the Objective-C runtime |
 | `system/src/mac/pipelines.metal` | the formulas in [stream.md](stream.md) |
 | `breenix/system` | Breenix's calls. Its clipboard, drags, and local time come from Breenix's `libclipboard` and `breengel` |
 | `example`, with its icon and picture | nothing else. Both pictures were drawn by a script |
+| `breengel/src/helper.rs`, `example-helper` | Apple's pages on the App Sandbox and on helper tools, and macOS's manual pages of `setrlimit` and `sandbox_init` |
 | `bundle` | Apple's pages on bundles, and the layout of an icon file |
 
 What was left behind in Breenix: its drivers, the numbers of its devices, its kernel's interface, and the reviews of its reference pictures.

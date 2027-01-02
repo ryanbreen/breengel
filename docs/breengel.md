@@ -1172,3 +1172,30 @@ The text of `libbui` comes here by itself where its own fonts do not show it: fo
 characters. `fonts::holding` names the system's font for a letter. Such a stretch has whole pixels for its width and stands on the baseline of the text beside it. A line with words
 from right to left has them in the order in which they are read, and a field puts its caret, its selection, and a press there. Everything else is drawn as section
 8.3 says. A system without `gpu::PAINTS` shows a box for a letter that it lacks, as before.
+
+## 28. A helper that is shut off (`breengel::helper`)
+
+A file that came from somebody else can be read in a second program that has no way to do harm with it. `breengel::helper` starts
+one, and the two talk over one line, a `UnixStream`. The helper gets its end from `line()`, opens what it needs, such as fonts, and calls
+`shut_off()` before it reads the first byte.
+
+After `shut_off()` returns `Ok`, and for as long as the process lives:
+
+- It opens no file, no folder, and no socket. Each try ends with error 24, too many open files.
+- It starts no other process.
+- What was open stays open: the line, a file, and memory, mapped files among it.
+- It can still do what needs no descriptor and the sandbox allows: ask for the size of a file of the system, and make or remove an empty folder in its own
+  container, `~/Library/Containers/ID`.
+
+On macOS two parts of the system do this together. The App Sandbox comes with the signature, and holds from the first instruction: no network, none
+of the user's files, and no service that would reach them for it. `setrlimit` then sets the largest number of open files and of processes to
+zero, which only the superuser raises again. `shut_off()` reads the process's own signature first, and returns `EPERM` with nothing changed if it is
+not in the sandbox or has a right to the network. The program itself does not have to be in the sandbox, and it sees every file as before.
+
+`sandbox_init` once did this in one call. It is deprecated, and its manual page says that a program which is built with the macOS 27 SDK or a later one is
+ended when it makes that call, so BreenGL does not use it.
+
+`breengel-bundle PACKAGE --helper HELPER` builds the package `HELPER`, puts it into `Contents/Helpers/HELPER.app` with the identifier
+`ID.HELPER`, and signs it with the App Sandbox and no other right. `crates/example-helper` is one: it tries the same thirteen things before and
+after `shut_off()`, and `breengel-example --helper` prints what came of them. The first start of a helper on a Mac takes about 0.2 seconds,
+in which the system makes its container, and a later one about 15 ms. Breenix has no such call yet, and there `shut_off` returns `ENOSYS`.
