@@ -11,6 +11,7 @@
 #[cfg(feature = "alloc")]
 extern crate alloc;
 
+pub mod blend;
 pub mod draw;
 pub mod stream;
 
@@ -111,10 +112,12 @@ pub mod limits {
     pub const COMMAND: u64 = 1 << 12;
     pub const INSTANCE: u64 = 1 << 8;
     /// Steps for each time that the device begins on a target: for a `CLEAR` of all of it, for a `COPY`, and
-    /// for the first draw after either, or after a `BEGIN` of another target.
+    /// for the first draw after either, or after a `BEGIN` of another target. Also for a blended draw that needs a
+    /// copy of its own (`blend`), because a device that copies for it leaves the target and comes back.
     pub const PASS: u64 = 1 << 19;
-    /// What a second blended draw into a target is charged for the pixels between the draws' boxes,
-    /// and all of them together.
+
+    /// The pixels that a copy for a blended draw may take besides the draw's own, which are between its box and that
+    /// of an earlier draw, and all of them in a stream.
     pub const COPY_BETWEEN: u64 = 1 << 16;
     pub const COPIES_BETWEEN: u64 = 1 << 24;
     pub const STREAM_BYTES: u64 = 80 << 20;

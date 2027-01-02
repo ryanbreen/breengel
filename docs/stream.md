@@ -89,8 +89,14 @@ texel. A rectangle of no pixels names no texels.
 
 Work is what a stream costs a device. Each command counts 2¹² steps and each instance 2⁸, drawn or not. To begin on a target
 counts 2¹⁹: for a `CLEAR` of all of it, for each `COPY`, and for the first draw after either or after a `BEGIN` of another target.
-That is one price for every size, because a device was measured to take as long for a small target as for a large one. Then each
-pixel counts, by its pipeline:
+That is one price for every size, because a device was measured to take as long for a small target as for a large one.
+
+A blended command may count 2¹⁹ too. A device that blends with a copy of the target leaves the target to make it, and comes
+back. Blended commands that keep apart share a copy, so a line of text needs one. A command that lies on what was drawn since
+then needs another, and so does one that comes after 64 boxes or that is the fifth place far from the others.
+`breengel_stream::blend` has the rule, and a translator makes its copies by it.
+
+Then each pixel counts, by its pipeline:
 
 | Steps of a pixel | Pipelines |
 | --- | --- |
@@ -104,9 +110,11 @@ pixel counts, by its pipeline:
 | 8,192, and as many for each crossing of its row | `COVERAGE_SPANS` |
 | 16,384, and 512 for each texel that it may cover | `BOX_FILTER` |
 
-A blended command also counts the pixels of the box around its rectangles. The one pixel's limit is there because a device gives
-up on a pixel that takes too long, and everything it holds is then lost. A picture that shrinks by more than that allows is
-shrunk in two steps, as `libgfx` does.
+A blended command also counts the pixels that are copied for it: those of the box around its rectangles, and, where that joins
+the copy of an earlier one, the pixels between the two, which are at most 2¹⁶ for a command and 2²⁴ for a stream.
+
+The one pixel's limit is there because a device gives up on a pixel that takes too long, and everything it holds is then lost. A
+picture that shrinks by more than that allows is shrunk in two steps, as `libgfx` does.
 
 On an M-series Mac, the slowest streams that these limits let through took about half a second, and one reading 1.35 seconds.
 They are those of some 4,000 changes of target or copies. All others that were tried took less than 0.2 seconds.

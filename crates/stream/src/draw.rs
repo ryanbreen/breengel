@@ -232,13 +232,52 @@ pub fn encode(
     }
 }
 
-/// Sweep rectangle x endpoints and maintain maximum y coverage. Coordinates are
-/// clipped to the device maximum, so range updates have at most fourteen levels.
-/// End events sort before starts at the same x, preserving half-open edges.
+/// As many boxes are compared each with each.
+#[cfg(feature = "alloc")]
+const FEW: usize = 16;
+
+/// The clipped boxes of one blended draw: a few in place, and more in memory.
+#[cfg(feature = "alloc")]
+#[derive(Default)]
+pub(crate) struct Apart {
+    few: [[u32; 4]; FEW],
+    len: usize,
+    many: alloc::vec::Vec<[u32; 4]>,
+}
+#[cfg(feature = "alloc")]
+impl Apart {
+    pub(crate) fn clear(&mut self) {
+        self.len = 0;
+        self.many.clear();
+    }
+    pub(crate) fn push(&mut self, r: [u32; 4]) -> Result<(), alloc::collections::TryReserveError> {
+        if let Some(place) = self.few.get_mut(self.len) {
+            *place = r;
+        } else {
+            if self.many.is_empty() {
+                self.many.try_reserve(2 * FEW)?;
+                self.many.extend_from_slice(&self.few);
+            }
+            self.many.try_reserve(1)?;
+            self.many.push(r);
+        }
+        self.len += 1;
+        Ok(())
+    }
+    pub(crate) fn boxes(&self) -> &[[u32; 4]] {
+        self.few.get(..self.len).unwrap_or(&self.many)
+    }
+}
+
+/// Whether no two of the rectangles, none of which is empty, have a pixel in common. More than a few are swept by
+/// their x, with how many of them cover each stretch between two of their edges in y. So the work follows the number of
+/// rectangles, however tall they are. An end sorts before a start at the same x, because that column is not its own.
 #[cfg(feature = "alloc")]
 pub fn disjoint(rectangles: &[[u32; 4]]) -> Result<bool, alloc::collections::TryReserveError> {
     use alloc::vec::Vec;
-    if rectangles.len() < 2 { return Ok(true); }
+    if rectangles.len() <= FEW {
+        return Ok(!rectangles.iter().enumerate().any(|(n, &a)| rectangles[..n].iter().any(|&b| overlap(a, b))));
+    }
     let mut events = Vec::new();
     events.try_reserve_exact(rectangles.len() * 2)?;
     for r in rectangles {
@@ -248,7 +287,16 @@ pub fn disjoint(rectangles: &[[u32; 4]]) -> Result<bool, alloc::collections::Try
     events.sort_unstable();
     let bottom = rectangles.iter().map(|r| r[1]).min().unwrap();
     let top = rectangles.iter().map(|r| r[3]).max().unwrap();
-    let side = (top - bottom).next_power_of_two();
+    // Where there are fewer edges than rows, the stretches between them. Else the rows do.
+    let mut edges = Vec::new();
+    if rectangles.len() * 2 < (top - bottom) as usize {
+        edges.try_reserve_exact(rectangles.len() * 2)?;
+        edges.extend(rectangles.iter().flat_map(|r| [r[1], r[3]]));
+        edges.sort_unstable();
+        edges.dedup();
+    }
+    let place = |y: u32| if edges.is_empty() { y - bottom } else { edges.partition_point(|&edge| edge < y) as u32 };
+    let side = place(top).next_power_of_two();
     let mut maximum = Vec::new();
     let mut lazy = Vec::new();
     maximum.try_reserve_exact(4 * side as usize)?;
@@ -279,7 +327,7 @@ pub fn disjoint(rectangles: &[[u32; 4]]) -> Result<bool, alloc::collections::Try
         maximum[node] = lazy[node] + maximum[node * 2].max(maximum[node * 2 + 1]);
     }
     for (_, delta, y0, y1) in events {
-        update(&mut maximum, &mut lazy, 1, 0, side, y0-bottom, y1-bottom, delta);
+        update(&mut maximum, &mut lazy, 1, 0, side, place(y0), place(y1), delta);
         if maximum[1] > 1 {
             return Ok(false);
         }
@@ -356,6 +404,39 @@ mod tests {
         assert!(!disjoint(&[[0, 0, 5, 5], [4, 4, 8, 8]]).unwrap());
         let rs: Vec<_> = (0..16384).map(|x| [x, 0, x + 1, 16384]).collect();
         assert!(disjoint(&rs).unwrap());
+    }
+    #[test]
+    fn a_sweep_finds_what_comparing_each_with_each_finds() {
+        let mut seed = 3u64;
+        let mut next = |below: u32| {
+            seed = seed.wrapping_mul(0x5851_f42d_4c95_7f2d).wrapping_add(0x1405_7b7e_f767_814f);
+            (seed >> 33) as u32 % below
+        };
+        let mut found = [0; 2];
+        for round in 0..3000 {
+            // Places on a grid, so that none overlap, and for half of the rounds one box of any size besides.
+            let (count, cell) = (2 + next(60), [3, 40, 250][round % 3]);
+            let mut places: Vec<u32> = (0..64).collect();
+            for n in (1..64).rev() { places.swap(n, next(n as u32 + 1) as usize); }
+            let mut boxes: Vec<[u32; 4]> = places[..count as usize].iter().map(|n| {
+                let (x, y) = (n % 8 * cell, n / 8 * cell);
+                [x, y, x + 1 + next(cell), y + 1 + next(cell)]
+            }).collect();
+            if round % 2 == 0 {
+                let (x, y) = (next(8 * cell), next(8 * cell));
+                boxes.push([x, y, x + 1 + next(cell), y + 1 + next(cell)]);
+            }
+            let expected = !(0..boxes.len()).any(|a| (0..a).any(|b| overlap(boxes[a], boxes[b])));
+            assert_eq!(disjoint(&boxes).unwrap(), expected, "{boxes:?}");
+            found[usize::from(expected)] += 1;
+            let mut apart = Apart::default();
+            for _ in 0..2 {
+                apart.clear();
+                boxes.iter().for_each(|&r| apart.push(r).unwrap());
+                assert_eq!(apart.boxes(), boxes);
+            }
+        }
+        assert!(found[0] > 500 && found[1] > 500, "{found:?}");
     }
     #[test]
     fn a_copy_s_third_parameter_is_a_flag_and_the_rest_are_0() {
