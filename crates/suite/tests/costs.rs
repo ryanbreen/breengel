@@ -106,7 +106,7 @@ fn what_paints_over_a_whole_window_take() {
         ("a shadow of round corners", Box::new(|s, w, h, _| paint::shadow(s, Area::new(60.0, 60.0, w as f32 - 120.0, h as f32 - 120.0), Corners::round(30.0), 20.0, Rgba::new(0, 0, 0, 120), None))),
         ("a path of 5 lines", Box::new(|s, w, h, _| {
             let (w, h) = (w as f32, h as f32);
-            fill_path(s, &libfont::path::Path::polygon(&[[w / 2.0, 0.0], [w * 0.8, h], [0.0, h * 0.4], [w, h * 0.4], [w * 0.2, h]]), Rule::EvenOdd, Rgba::new(90, 9, 9, 200).into(), Style::PLAIN);
+            fill_path(s, &libfont::path::Path::polygon(&[[w / 2.0, 0.0], [w * 0.8, h], [0.0, h * 0.4], [w, h * 0.4], [w * 0.2, h]]), Rule::EvenOdd, Rgba::new(90, 9, 9, 200).into(), Style::PLAIN).unwrap();
         })),
         ("a group with opacity", Box::new(|s, w, h, _| s.group(all(w, h), Style::opacity(128), &[], |s| shapes::fill_rect(s, 10, 10, w - 20, h - 20, Color::rgb(9, 9, 9))))),
         ("a blur of 3", Box::new(|s, w, h, _| s.group(all(w, h), Style::PLAIN, &[Filter::Blur(3.0)], |s| shapes::fill_rect(s, 90, 90, w - 180, h - 180, Color::rgb(9, 9, 9))))),

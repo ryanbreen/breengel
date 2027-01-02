@@ -1123,13 +1123,19 @@ once for its size and kept as a picture, up to 32 MiB of them. What it takes is 
 256 Mi pixels it is drawn at a half of its size, or a half of that, and enlarged. One with a side of more than 512 pixels is drawn anew each time, as far as it
 is seen, where that takes up to 32 Mi pixels, and otherwise kept with a side of 1,024.
 
-A glyph that cannot be made, because it is broken or wants too much, is left out. That is remembered, and the frame has no error of it. A font is known by
-its number, from the one counter `libfont::path::next_id`, so two fonts never have one glyph in common.
+A glyph that cannot be made, because it is broken or wants too much, is left out. That is remembered, and the frame has no error of it. In colors that are
+broken or want too much it is drawn by its outline. What the device refuses, for want of memory or for another reason of its own, is not remembered: the glyph
+is left out of that frame or drawn by its outline, and the next frame draws it as it is. A font is known by its number, from the one counter
+`libfont::path::next_id`, so two fonts never have one glyph in common.
 
 ### 26.5 Paths
 
 `fill_path` fills contours of lines and curves, by the nonzero or the even-odd rule, with any fill and any style. A curve is cut into lines that are no farther than 0.04 of
-a pixel from it, and the coverage is the area. A path of more than 65,536 lines is left out. A large path is made in tiles of 32 x 32 pixels along its edges, and what is inside is drawn without coverage.
+a pixel from it, and the coverage is the area. A large path is made in tiles of 32 x 32 pixels along its edges, and what is inside is drawn without coverage.
+
+It gives an error for a path of which it drew nothing: `GlyphTooComplex` for more than 65,536 lines or a number that is not finite, `GlyphTooExpensive` where the lines
+want more work than a device takes or groups have no more room, and `Device` for what the device refused, which the surface's `error` says too. A path of which nothing is to be
+seen, since it is empty, outside of the clip, or without opacity, is no error.
 
 ## 27. Shaping text (`libshape`)
 

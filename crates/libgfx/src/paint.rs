@@ -10,6 +10,7 @@ use alloc::vec::Vec;
 
 use bgl::{paint::{self as abi_paint, block as b, flags as f, source as s}, pipeline};
 use breengel_system::gpu::{self, abi};
+use libfont::FontError;
 
 use crate::blit::Source;
 use crate::color::Color;
@@ -56,7 +57,7 @@ impl Area {
     pub const fn new(x: f32, y: f32, w: f32, h: f32) -> Self {
         Self { x, y, w, h }
     }
-    fn good(&self) -> bool {
+    pub(crate) fn good(&self) -> bool {
         [self.x, self.y, self.w, self.h].iter().all(|v| v.abs() <= FAR) && self.w > 0.0 && self.h > 0.0
     }
     fn grown(&self, by: f32) -> Self {
@@ -497,7 +498,7 @@ fn pictured(fb: &mut Surface, shape: Shape, has: Has, from: Area, to: Area, smoo
                 let all = Area::new(0.0, 0.0, w as f32, h as f32);
                 pictured(&mut small, Shape { area: all, corners: Corners::SQUARE, hole: None }, has, wide, all, true, false, Style::PLAIN);
                 pictured(fb, shape, Has { source: &small, size: [w, h], edges }, all, onto, true, repeat, style);
-                fb.fail_with(small.error());
+                fb.fail_with(small.settle());
                 fb.give_back(small);
                 return;
             }
@@ -542,6 +543,10 @@ pub enum Filter {
     Shadow { x: f32, y: f32, sigma: f32, color: Rgba },
 }
 
+/// Where a group is drawn: in a layer, of which the box is lent to it, or not at all, as nothing of it is to be seen, or groups have
+/// no more room.
+enum Place { Layer(Surface, Box64), Nowhere, Crowded }
+
 impl Surface {
     /// Draw what `draw` draws as one picture, in this surface's own coordinates, and put that down by `style`. Only
     /// what lies in `bounds`, which are pixels, and in the clip is kept. Clips and the matrix hold inside too. Groups that
@@ -560,6 +565,44 @@ impl Surface {
 
     /// The same where what is drawn does not go on what is here even with a plain style, as when a part is taken away.
     pub(crate) fn isolated<R>(&mut self, bounds: Rect, style: Style, filters: &[Filter], draw: impl FnOnce(&mut Surface) -> R) -> R {
+        let place = self.place(bounds, style, filters).unwrap_or_else(|e| {
+            self.fail(e);
+            Place::Crowded
+        });
+        let clip = match place {
+            Place::Layer(mut layer, held) => {
+                let result = draw(&mut layer);
+                self.put_down(layer, held, style, filters);
+                return result;
+            }
+            // What only takes away, and what is not to be seen, is not drawn at all.
+            Place::Nowhere => Rect::new(0, 0, 0, 0),
+            Place::Crowded if style.blend >= blend::KEEP => Rect::new(0, 0, 0, 0),
+            Place::Crowded => bounds,
+        };
+        self.push_clip(clip);
+        let result = draw(self);
+        self.pop_clip();
+        result
+    }
+
+    /// The same for what may fail. Nothing of it is put down then, nor where groups have no more room.
+    pub(crate) fn complete(&mut self, bounds: Rect, style: Style, draw: impl FnOnce(&mut Surface) -> Result<(), FontError>) -> Result<(), FontError> {
+        match self.place(bounds, style, &[]) {
+            Ok(Place::Layer(mut layer, held)) => {
+                let done = draw(&mut layer).and_then(|()| layer.settle().map_or(Ok(()), |e| Err(FontError::Device(e))));
+                if done.is_ok() { self.put_down(layer, held, style, &[]) } else { self.give_back(layer) }
+                done
+            }
+            Ok(Place::Nowhere) => Ok(()),
+            Ok(Place::Crowded) => Err(FontError::GlyphTooExpensive),
+            Err(e) => Err(FontError::Device(e)),
+        }
+    }
+
+    /// Where a group is drawn.
+    fn place(&mut self, bounds: Rect, style: Style, filters: &[Filter]) -> Result<Place, i64> {
+        if !gpu::PAINTS { return Err(-abi::errno::ENODEV); }
         let reach = filters.iter().map(|f| match f {
             Filter::Blur(sigma) => REACH * sigma,
             Filter::Shadow { x, y, sigma, .. } => x.abs().max(y.abs()) + REACH * sigma,
@@ -570,26 +613,17 @@ impl Surface {
         let wide = Box64 { x0: seen.x0 - reach, y0: seen.y0 - reach, x1: seen.x1 + reach, y1: seen.y1 + reach };
         // What is drawn beyond the clip may come into it by a filter. What is beyond the surface is not known.
         let inside = Box64::of(bounds.x, bounds.y, bounds.w, bounds.h).intersect(&wide).intersect(&all);
-        if !gpu::PAINTS { self.fail(-abi::errno::ENODEV); }
         let held = Box64 { x0: inside.x0 - reach, y0: inside.y0 - reach, x1: inside.x1 + reach, y1: inside.y1 + reach }.intersect(&all);
-        let nothing = seen.is_empty() || inside.is_empty() || style.opacity == 0 || style.blend >= blend::COUNT;
-        let layer = if nothing || !gpu::PAINTS { None } else {
-            self.layer(held.x1, held.y1).unwrap_or_else(|error| {
-                self.fail(error);
-                None
-            })
-        };
-        let Some(mut layer) = layer else {
-            // What only takes away, and what is not to be seen, is not drawn at all.
-            self.push_clip(if nothing || style.blend >= blend::KEEP { Rect::new(0, 0, 0, 0) } else { bounds });
-            let result = draw(self);
-            self.pop_clip();
-            return result;
-        };
+        if seen.is_empty() || inside.is_empty() || style.opacity == 0 || style.blend >= blend::COUNT { return Ok(Place::Nowhere); }
+        let Some(mut layer) = self.layer(held.x1, held.y1)? else { return Ok(Place::Crowded) };
         layer.start(self.matrix(), held);
         layer.wipe(held);
         layer.push_clip(Rect { x: inside.x0 as i32, y: inside.y0 as i32, w: (inside.x1 - inside.x0) as i32, h: (inside.y1 - inside.y0) as i32 });
-        let result = draw(&mut layer);
+        Ok(Place::Layer(layer, held))
+    }
+
+    /// The end of a group that has a layer.
+    fn put_down(&mut self, mut layer: Surface, held: Box64, style: Style, filters: &[Filter]) {
         layer.start(Matrix::IDENTITY, held);
         for filter in filters {
             layer = match *filter {
@@ -601,15 +635,15 @@ impl Surface {
                     below.put(&layer, held, [x, y], Style::PLAIN, Some(color));
                     self.blurred(&mut below, held, sigma, false);
                     below.put(&layer, held, [0.0; 2], Style::PLAIN, None);
+                    self.fail_with(layer.settle());
                     self.give_back(layer);
                     below
                 }
             };
         }
         self.put(&layer, held, [0.0; 2], style, None);
-        self.fail_with(layer.error());
+        self.fail_with(layer.settle());
         self.give_back(layer);
-        result
     }
 
     /// Blur what is already in this surface inside a box with round corners, as frosted glass does.
@@ -630,11 +664,12 @@ impl Surface {
         self.push_round_clip(area, corners);
         self.put(&layer, held, [0.0; 2], Style::PLAIN, None);
         self.pop_clip();
+        self.fail_with(layer.settle());
         self.give_back(layer);
     }
 
     /// Put `held` of a layer down here, moved by some pixels, or as so much of a color. The matrix does not hold.
-    fn put(&mut self, layer: &Surface, held: Box64, by: [f32; 2], style: Style, color: Option<Rgba>) {
+    pub(crate) fn put(&mut self, layer: &Surface, held: Box64, by: [f32; 2], style: Style, color: Option<Rgba>) {
         let kept = self.replace_matrix(Matrix::IDENTITY);
         let area = Area::new(held.x0 as f32 + by[0], held.y0 as f32 + by[1], (held.x1 - held.x0) as f32, (held.y1 - held.y0) as f32);
         let shape = Shape { area, corners: Corners::SQUARE, hole: None };
@@ -674,7 +709,7 @@ impl Surface {
             convolve(if here { self } else { layer }, held, &mut one, small, &weights, 0);
             layer.wipe(held);
             convolve(&one, small, layer, held, &weights, f::DOWN);
-            self.fail_with(one.error());
+            self.fail_with(one.settle());
             return self.give_back(one);
         }
         let Some(mut two) = small_layer() else {
@@ -690,7 +725,7 @@ impl Surface {
         convolve(&two, small, &mut one, small, &weights, f::DOWN);
         layer.wipe(held);
         pictured_from(layer, Shape { area: from, corners: Corners::SQUARE, hole: None }, &one, all, from, small);
-        for s in [one, two] { self.fail_with(s.error()); self.give_back(s); }
+        for mut s in [one, two] { self.fail_with(s.settle()); self.give_back(s); }
     }
     /// What `blurred` leaves in the layer where it has no room to blur.
     fn unblurred(&mut self, layer: &mut Surface, held: Box64, here: bool) {

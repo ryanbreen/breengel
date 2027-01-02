@@ -108,6 +108,16 @@ impl core::fmt::Display for SurfaceError {
     }
 }
 
+/// Of a glyph that wants such a surface: a refusal of the device's, or one that is too large.
+impl From<SurfaceError> for libfont::FontError {
+    fn from(e: SurfaceError) -> Self {
+        match e {
+            SurfaceError::Device(e) => Self::Device(e),
+            _ => Self::GlyphTooExpensive,
+        }
+    }
+}
+
 /// A box `x0 ≤ x < x1`, `y0 ≤ y < y1` in i64; empty when either side is not positive.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Box64 {
@@ -514,14 +524,19 @@ impl Surface {
         self.submit(|c| if all { c.clear(0) } else { c.solid(0, &[held.corners()]) });
         self.clip = clip;
     }
-    /// Keep a layer for the next group.
-    pub(crate) fn give_back(&mut self, mut layer: Surface) {
-        if layer.batching {
-            let (fence, error) = device::finish(layer.target);
-            layer.render = fence.or(layer.render);
-            layer.batching = false;
+    /// Send what this layer has of a batch, and say what failed in it.
+    pub(crate) fn settle(&mut self) -> Option<i64> {
+        if self.batching {
+            let (fence, error) = device::finish(self.target);
+            self.render = fence.or(self.render);
+            self.batching = false;
             self.fail_with(error);
         }
+        self.error
+    }
+    /// Keep a layer for the next group. What failed in it is not told here, but by `settle`.
+    pub(crate) fn give_back(&mut self, mut layer: Surface) {
+        layer.settle();
         self.room += layer.width * layer.height;
         layer.dirty = None;
         if layer.error.is_some() || !layer.owned_here() { return; }
@@ -536,13 +551,6 @@ impl Surface {
     }
     pub(crate) fn fail_with(&mut self, error: Option<i64>) {
         self.error = self.error.or(error);
-    }
-
-    /// Forget what failed since the error was `before`, but for the loss of the device. Returns whether anything failed.
-    pub(crate) fn forgive(&mut self, before: Option<i64>) -> bool {
-        let failed = before.is_none() && self.error.is_some();
-        if failed && !self.error.is_some_and(device::lost) { self.error = None; }
-        failed
     }
 
     /// One `PAINT` in the boxes `rects`, which are clipped and apart.

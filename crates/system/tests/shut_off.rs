@@ -217,11 +217,8 @@ fn place(word: u8) -> Id {
 /// An entry of a keychain's. The first try makes both, and each word reads its own: what a process has read, it has.
 fn entry(word: u8) -> Id {
     let entry = send!(class("NSMutableDictionary"), "dictionary"; Id);
-    // SAFETY: objects of a framework's, which live as long as the process.
-    unsafe {
-        send!(entry, "setObject:forKey:", kSecClassGenericPassword => Id, kSecClass => Id; ());
-        send!(entry, "setObject:forKey:", string(&format!("breengel trial {word}")) => Id, kSecAttrService => Id; ());
-    }
+    send!(entry, "setObject:forKey:", kSecClassGenericPassword => Id, kSecClass => Id; ());
+    send!(entry, "setObject:forKey:", string(&format!("breengel trial {word}")) => Id, kSecAttrService => Id; ());
     entry
 }
 /// Outside: write it. `None` takes it away.

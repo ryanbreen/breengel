@@ -764,7 +764,7 @@ fn paths() -> CaseResult {
         let want = filled(&cut(&path, [1.0, 0.0, 0.0, 0.0, 1.0, 0.0]), w, h, rule == Rule::EvenOdd);
         for ink in [Rgba::new(200, 30, 60, 150), Rgba::new(20, 30, 60, 255)] {
             let mut s = painted(w, h, false, paper)?;
-            glyphs::fill_path(&mut s, &path, rule, ink.into(), Style::PLAIN);
+            glyphs::fill_path(&mut s, &path, rule, ink.into(), Style::PLAIN).unwrap();
             near(what, &s, 18.0, |x, y| over(premultiplied(ink), want[y * w + x], px(paper(x, y))))?;
         }
     }
@@ -772,19 +772,19 @@ fn paths() -> CaseResult {
     let mut s = painted(W, H, false, paper)?;
     let stops = [Stop { at: 0.0, color: Rgba::new(255, 200, 0, 255) }, Stop { at: 1.0, color: Rgba::new(0, 90, 255, 255) }];
     let box_ = Path::polygon(&[[10.0, 10.0], [50.0, 10.0], [50.0, 40.0], [10.0, 40.0]]);
-    glyphs::fill_path(&mut s, &box_, Rule::NonZero, Fill::Linear { from: [0.0, 0.0], to: [96.0, 0.0], stops: &stops, repeat: false }, Style::PLAIN);
+    glyphs::fill_path(&mut s, &box_, Rule::NonZero, Fill::Linear { from: [0.0, 0.0], to: [96.0, 0.0], stops: &stops, repeat: false }, Style::PLAIN).unwrap();
     near("a box as a path, of a gradient", &s, 3.0, |x, y| if (10..50).contains(&x) && (10..40).contains(&y) { stopped(&stops, false, (x as f64 + 0.5) / 96.0) } else { px(paper(x, y)) })?;
     let half = Rgba::new(200, 30, 60, 150);
     for (what, path, rule) in [("a star", &star, Rule::NonZero), ("a hollow star", &star, Rule::EvenOdd), ("a heart", &heart, Rule::NonZero)] {
         let want = filled(&cut(path, [1.0, 0.0, 0.0, 0.0, 1.0, 0.0]), W, H, rule == Rule::EvenOdd);
         let mut s = painted(W, H, false, paper)?;
-        glyphs::fill_path(&mut s, path, rule, half.into(), Style::PLAIN);
+        glyphs::fill_path(&mut s, path, rule, half.into(), Style::PLAIN).unwrap();
         near(what, &s, 10.0, |x, y| over(premultiplied(half), want[y * W + x], px(paper(x, y))))?;
         // With a gradient, multiplied, in a round clip.
         let mut s = painted(W, H, false, paper)?;
         let stops = [Stop { at: 0.0, color: Rgba::new(255, 200, 0, 255) }, Stop { at: 1.0, color: Rgba::new(0, 90, 255, 255) }];
         let style = Style { opacity: 200, blend: blend::MULTIPLY };
-        glyphs::fill_path(&mut s, path, rule, Fill::Linear { from: [0.0, 0.0], to: [96.0, 0.0], stops: &stops, repeat: false }, style);
+        glyphs::fill_path(&mut s, path, rule, Fill::Linear { from: [0.0, 0.0], to: [96.0, 0.0], stops: &stops, repeat: false }, style).unwrap();
         near(&format!("{what} of a gradient"), &s, 10.0, |x, y| {
             let c = stopped(&stops, false, (x as f64 + 0.5) / 96.0);
             let (b, k) = (px(paper(x, y)), want[y * W + x] * 200.0 / 255.0);

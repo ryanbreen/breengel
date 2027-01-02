@@ -260,7 +260,7 @@ fn a_glyph_under_any_matrix_has_a_price() {
     for round in 0..count {
         let font = Made::new(color, |glyph, path| { *path = comb(3 + glyph % 9); Ok(()) });
         let (most, clip) = ([0.0, 3.0, 12.0, 30.0][random.next(4) as usize], random.next(3));
-        let mut number = |random: &mut Random| random.wide(-most, most);
+        let number = |random: &mut Random| random.wide(-most, most);
         let (a, d) = (number(&mut random), number(&mut random));
         let (b, c) = if random.next(2) == 0 { (0.0, 0.0) } else { (number(&mut random), number(&mut random)) };
         let size = random.wide(-1.0, 4.8).abs() as f32;
@@ -316,6 +316,101 @@ fn a_costly_glyph_is_drawn_smaller_and_kept() {
     assert_eq!(other.asked.load(Relaxed), 0);
 }
 
+/// The outline of a box that goes round it in `count` curves, each of them a little beside its edge.
+fn wavy([x, y, w, h]: [f32; 4], count: usize, beside: f32) -> Path {
+    let corners = [[x, y], [x + w, y], [x + w, y + h], [x, y + h], [x, y]];
+    let mut path = Path::new();
+    path.move_to(x, y);
+    for side in 0..4 {
+        let ([ax, ay], [bx, by]) = (corners[side], corners[side + 1]);
+        let many = count / 4 + usize::from(side < count % 4);
+        let at = |i: f32| [ax + (bx - ax) * i / many as f32, ay + (by - ay) * i / many as f32];
+        for i in 0..many {
+            let p = [1.0, 2.0].map(|part| at(i as f32 + part / 3.0)).map(|[x, y]| [x + beside * (by - ay).signum() * (ay != by) as i32 as f32, y + beside * (ax != bx) as i32 as f32]);
+            path.cubic_to(p[0], p[1], at(i as f32 + 1.0));
+        }
+    }
+    path.close();
+    path
+}
+
+#[test]
+fn a_color_glyph_of_too_many_curves_has_its_outline() {
+    let _alone = ALONE.lock();
+    fn color(_: u32) -> Option<Colored<'static>> {
+        let all = wavy([0.0, 0.0, 80.0, 80.0], 32_769, 4.0);
+        assert!(all.steps.len() < 65_536);
+        Some(Colored::Acts(vec![Act::Fill { path: Some(square(0.0, 5.0)), paint: Paint::Color([0, 0, 0, 255]), matrix: SAME }, Act::Fill { path: Some(all), paint: Paint::Color([0, 0, 0, 255]), matrix: SAME }], [0.0, 0.0, 100.0, 100.0]))
+    }
+    for size in [40.0, 300.0, 900.0] {
+        let glyph = [Glyph { id: 1, x: 20.0, y: 950.0 }];
+        let outline: fn(u32, &mut Path) -> Result<(), libfont::FontError> = |_, path| { *path = square(0.0, 90.0); Ok(()) };
+        let want = drawn(1000, 1000, |s| draw_glyphs(s, &Made::new(|_| None, outline), size, &glyph, INK));
+        let font = Made::new(color, outline);
+        assert!(drawn(1000, 1000, |s| draw_glyphs(s, &font, size, &glyph, INK)) == want, "at {size}");
+        let asked = font.asked.load(Relaxed);
+        assert!(drawn(1000, 1000, |s| draw_glyphs(s, &font, size, &glyph, INK)) == want, "at {size}");
+        // A letter of that size is made each time, but its colors are not tried again.
+        assert!(font.asked.load(Relaxed) - asked <= 1, "at {size}");
+    }
+}
+
+#[test]
+fn an_outline_is_drawn_or_its_caller_is_told() {
+    let _alone = ALONE.lock();
+    const SIDE: usize = 300;
+    let stops = [Stop { at: 0.0, color: Rgba::new(0, 0, 90, 255) }, Stop { at: 1.0, color: Rgba::new(9, 99, 9, 255) }];
+    let count: usize = std::env::var("ROUNDS").ok().and_then(|n| n.parse().ok()).unwrap_or(150);
+    let mut random = Random(7);
+    let mut said = std::collections::BTreeMap::<(usize, String), usize>::new();
+    for round in 0..count {
+        let kind = round % 5;
+        let size = [20.0, 110.0, 250.0][random.next(3) as usize];
+        let (left, top) = (5 + random.next(40) as i32, 5 + random.next(40) as i32);
+        let place = [left as f32, top as f32, size, size];
+        let mut path = match kind {
+            // As many lines as there may be, and some more or less.
+            0 => wavy(place, 65_530 + random.next(12) as usize, 0.0),
+            1 => wavy(place, 2_000 + random.next(34_000) as usize, 0.1 + random.next(3) as f32 * 0.3),
+            // Lines across the box and back, which take nothing from it: more work with each.
+            _ => {
+                let mut path = Path::new();
+                path.move_to(place[0], place[1]);
+                for _ in 0..10f64.powf(random.part() * 4.5) as u32 {
+                    path.line_to(place[0] + size * random.part() as f32, place[1] + size);
+                    path.line_to(place[0], place[1]);
+                }
+                for p in [[size, 0.0], [size, size], [0.0, size]] { path.line_to(place[0] + p[0], place[1] + p[1]); }
+                path.close();
+                path
+            }
+        };
+        if kind == 4 {
+            let wrong = [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, f32::MAX][random.next(4) as usize];
+            path.line_to(10.0, wrong);
+            path.close();
+        }
+        let fill = match random.next(3) { 0 => Fill::Color(Rgba::new(0, 0, 0, 255)), 1 => Fill::Color(Rgba::new(0, 40, 0, 255)), _ => Fill::Linear { from: [0.0, 0.0], to: [300.0, 0.0], stops: &stops, repeat: false } };
+        let style = [Style::PLAIN, Style::opacity(240), Style::blend(blend::MULTIPLY)][random.next(3) as usize];
+        let mut answer = Ok(());
+        let all = drawn(SIDE, SIDE, |s| answer = fill_path(s, &path, Rule::NonZero, fill, style));
+        *said.entry((kind, format!("{answer:?}"))).or_default() += 1;
+        for (i, p) in all.iter().enumerate() {
+            let (x, y) = ((i % SIDE) as i32, (i / SIDE) as i32);
+            let far = |v: i32, from: i32| if v < from - 2 || v > from + size as i32 + 1 { Some(false) } else if v > from + 1 && v < from + size as i32 - 2 { Some(true) } else { None };
+            // The edges themselves are left aside.
+            let inside = match (far(x, left), far(y, top)) { (Some(false), _) | (_, Some(false)) => false, (Some(true), Some(true)) => true, _ if answer.is_err() => false, _ => continue };
+            let dark = p[0] < 60 && p[2] < 110;
+            assert_eq!(dark, inside && answer.is_ok(), "round {round}, kind {kind}: {answer:?}, {p:?} at {x}, {y} of {place:?}, {} steps", path.steps.len());
+        }
+    }
+    println!("{said:#?}");
+    for kind in 0..4 {
+        let of = |good: bool| said.iter().filter(|(k, _)| k.0 == kind && (k.1 == "Ok(())") == good).map(|(_, n)| n).sum::<usize>();
+        assert!(of(true) > 0 && of(false) > 0, "kind {kind} is on one side of its limit alone");
+    }
+}
+
 #[test]
 fn several_large_letters_are_drawn_as_each_alone() {
     let _alone = ALONE.lock();
@@ -353,7 +448,8 @@ fn a_path_and_a_clip_of_any_numbers_are_no_error() {
             let area = Area::new(-v, 3.0, 2.0 * v, v);
             for fill in [Fill::Color(INK), Fill::Linear { from: [-v, 0.0], to: [v, v], stops: &stops, repeat: true }, Fill::Radial { center: [v, 0.0], radii: [v, 0.0], stops: &stops[1..], repeat: true }, Fill::Conic { center: [v, 1.0], start: v, stops: &stops, repeat: true }] {
                 paint::fill_with(s, area, Corners([[v, 1.0]; 4]), fill, Style::PLAIN);
-                fill_path(s, &Path::polygon(&[[-v, 0.0], [v, 1.0], [5.0, v]]), Rule::NonZero, fill, Style::opacity(99));
+                let said = fill_path(s, &Path::polygon(&[[-v, 0.0], [v, 1.0], [5.0, v]]), Rule::NonZero, fill, Style::opacity(99));
+                assert!(!(v <= 1e7) || said.is_ok(), "{v}: {said:?}");
             }
             paint::shadow(s, area, Corners::round(v), v, INK, Some((area, Corners::SQUARE)));
             paint::inner_shadow(s, area, Corners::round(v), (Area::new(1.0, 1.0, v, v), Corners::round(2.0)), v, INK);

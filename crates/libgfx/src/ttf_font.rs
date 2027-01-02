@@ -84,7 +84,7 @@ impl Font {
                 let region = if lcd { run.lcd(&segments, width, height)? } else {
                     admit(&segments, width, height)?;
                     let region = region(0, width, height)?;
-                    run.spans(&segments, width, height, &region);
+                    run.spans(&segments, width, height, &region)?;
                     region
                 };
                 let mut glyph = AtlasGlyph::at(region, width, height);
@@ -193,13 +193,15 @@ impl Run {
 
     /// Coverage of `segments` into the glyph-sized `region`, as the core cleared it. Each
     /// table's rows are split into draws by their actual crossings, each draw's estimate at
-    /// most half the work cap; no pixel values reach the CPU.
-    fn spans(&mut self, segments: &[LineSegment], width: usize, height: usize, region: &Region) {
-        self.filled(segments, width, height, region, false);
+    /// most half the work cap; no pixel values reach the CPU. Where so many lines cross one row that a device
+    /// takes no pixel of it, nothing is planned, and that is the answer.
+    fn spans(&mut self, segments: &[LineSegment], width: usize, height: usize, region: &Region) -> Result<(), Error> {
+        self.filled(segments, width, height, region, false)
     }
     /// The same by the even-odd rule, where that is asked for.
-    fn filled(&mut self, segments: &[LineSegment], width: usize, height: usize, region: &Region, even_odd: bool) {
-        if width == 0 || height == 0 { return; }
+    fn filled(&mut self, segments: &[LineSegment], width: usize, height: usize, region: &Region, even_odd: bool) -> Result<(), Error> {
+        if width == 0 || height == 0 { return Ok(()); }
+        let before = (self.tables.len(), self.steps.len());
         let budget = Price(abi::limits::WORK / 2);
         let dest = self.dest(&region.target);
         let rows_per_table = (TABLE_BYTES / (32 + 64 * segments.len().max(1))).max(1);
@@ -213,6 +215,11 @@ impl Run {
             // blend copies it once.
             let each = steps(pipeline::COVERAGE_SPANS) - 1;
             let pixel: Vec<Price> = (0..count).map(|r| Price(each) * (1 + offset(8 * (r + 1)) - offset(8 * r)) + Price(1)).collect();
+            if pixel.iter().any(|&p| p > Price(abi::limits::PIXEL + 1)) {
+                self.tables.truncate(before.0);
+                self.steps.truncate(before.1);
+                return Err(FontError::GlyphTooExpensive);
+            }
             let wide = width as u64;
             let draw = Draw::Spans { table: self.tables.len(), origin: [ox, oy + row as i32, width as i32, count as i32] };
             self.tables.push(table);
@@ -240,6 +247,7 @@ impl Run {
                 r0 = r1;
             }
         }
+        Ok(())
     }
 
     /// Draw `rect` of `region`'s target in bands with an estimate of at most half the work
@@ -272,7 +280,7 @@ impl Run {
         let scaled = libfont::crossings::lcd_segments(segments);
         admit(&scaled, width * 3, height)?;
         let wide = region(0, width * 3, height)?;
-        self.spans(&scaled, width * 3, height, &wide);
+        self.spans(&scaled, width * 3, height, &wide)?;
         let sample = region(0, width, height)?;
         // Padding permits the last column-class sampling rectangle to remain in bounds.
         let padded = region(1, width * 3 + 2, height)?;
@@ -360,9 +368,7 @@ impl Run {
 }
 
 fn target(width: usize, height: usize) -> Result<Surface, Error> {
-    Surface::storage(width, height, Format::BGRX).map_err(|e| match e {
-        crate::surface::SurfaceError::Device(e) => Error::Device(e), _ => Error::Device(-abi::errno::EINVAL),
-    })
+    Surface::storage(width, height, Format::BGRX).map_err(Error::from)
 }
 fn instance(rect: [i32; 4], values: &[i32]) -> Instance {
     let mut params = [0; 16];
@@ -592,7 +598,7 @@ impl CachedFont {
                 batch.run.lcd(&segments, width, height)?
             } else {
                 let region = region(0, width, height)?;
-                batch.run.spans(&segments, width, height, &region);
+                batch.run.spans(&segments, width, height, &region)?;
                 region
             };
             let mut image = AtlasGlyph::at(region, width, height);
@@ -622,8 +628,9 @@ impl CachedFont {
             batch.run.banded(&region, [x, y, x + width as i32, y + height as i32], 1,
                 Draw::Sampled { pipeline: pipeline::COPY, color: 0, texture: packed.target.handle(),
                     params: [packed.x as i32 - x, packed.y as i32 - y, 1, 0, 0, 0, 0, 0] });
-        } else {
-            batch.run.spans(&segments, width, height, &region);
+        } else if let Err(e) = batch.run.spans(&segments, width, height, &region) {
+            self.free(page, slot);
+            return Err(e);
         }
         let mut image = AtlasGlyph::at(region, width, height);
         (image.x_offset, image.y_offset) = (x_offset, y_offset);
@@ -744,7 +751,7 @@ pub mod rasterizer {
         let mut glyph = if w == 0 || h == 0 { AtlasGlyph::empty(0) } else {
             let region = region(0, w, h)?;
             let mut run = Run::default();
-            run.spans(s, w, h, &region);
+            run.spans(s, w, h, &region)?;
             run.send()?;
             AtlasGlyph::at(region, w, h)
         };

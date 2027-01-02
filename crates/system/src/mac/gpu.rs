@@ -1041,6 +1041,8 @@ fn image_create(kind: u32, format: u32, width: u32, height: u32) -> Result<u64, 
     if !side.contains(&width) || !side.contains(&height) || format::bytes(format) == 0 || (kind == kind::TARGET && format == format::R8) {
         return Err(-EINVAL);
     }
+    #[cfg(feature = "watch")]
+    watch::refused()?;
     let mut gpu = gpu();
     if gpu.metal.is_none() {
         gpu.metal = Some(Metal::new()?);
@@ -1067,6 +1069,8 @@ pub fn buffer_create(size: u64) -> Result<u64, i64> {
     if size == 0 || size > abi::limits::BUFFER_BYTES {
         return Err(-EINVAL);
     }
+    #[cfg(feature = "watch")]
+    watch::refused()?;
     let mut gpu = gpu();
     if gpu.metal.is_none() {
         gpu.metal = Some(Metal::new()?);
@@ -1110,6 +1114,8 @@ fn image_bytes(image: &Image) -> u64 {
 /// content.
 pub fn upload(context: u64, resource: u64, rect: [u32; 4], pixels: &[u8], stride: u32, source: u32, purpose: u32) -> (i64, Upload) {
     let result = pool(|| {
+        #[cfg(feature = "watch")]
+        watch::refused()?;
         let mut gpu = gpu();
         gpu.upload(context, resource, rect, pixels, stride as usize, source)?;
         #[cfg(feature = "watch")]
@@ -1206,7 +1212,7 @@ impl Gpu {
     }
 }
 
-/// All that went to the device, in its order, for a test that computes the same again.
+/// All that went to the device, in its order, for a test that computes the same again, and a device that refuses some of it.
 #[cfg(feature = "watch")]
 pub mod watch {
     use std::sync::Mutex;
@@ -1220,6 +1226,24 @@ pub mod watch {
         Gone(u64),
     }
     static ALL: Mutex<Option<Vec<Sent>>> = Mutex::new(None);
+    /// The requests so far, which of them is the first to be refused, how many are, and with what.
+    static REFUSED: Mutex<(u64, u64, u64, i64)> = Mutex::new((0, u64::MAX, 0, 0));
+
+    /// Count the requests for images, buffers, uploads, and streams from here on, and refuse `count` of them from
+    /// the one with the number `first`.
+    pub fn refuse(first: u64, count: u64, error: i64) {
+        *REFUSED.lock().unwrap() = (0, first, count, error);
+    }
+    /// How many requests came since.
+    pub fn asked() -> u64 {
+        REFUSED.lock().unwrap().0
+    }
+    pub(super) fn refused() -> Result<(), i64> {
+        let mut all = REFUSED.lock().unwrap();
+        let (number, first, count, error) = *all;
+        all.0 += 1;
+        if number >= first && number - first < count { Err(error) } else { Ok(()) }
+    }
 
     pub(super) fn note(what: impl FnOnce() -> Sent) {
         if let Some(all) = &mut *ALL.lock().unwrap() {
@@ -1234,6 +1258,10 @@ pub mod watch {
 
 /// Check `stream` and draw it. A refusal names the command and the reason, and draws nothing.
 pub fn submit(context: u64, stream: &[u32]) -> (i64, Submit) {
+    #[cfg(feature = "watch")]
+    if let Err(error) = watch::refused() {
+        return (error, Submit::default());
+    }
     match pool(|| gpu().submit(context, stream)) {
         Ok(fence) => {
             #[cfg(feature = "watch")]
