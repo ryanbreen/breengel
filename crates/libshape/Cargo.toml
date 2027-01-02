@@ -1,0 +1,9 @@
+[package]
+name = "libshape"
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+description = "Text shaping: which glyphs of a font a text becomes, and where they go"
+
+[dependencies]
+libfont = { path = "../libfont" }

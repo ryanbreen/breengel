@@ -10,3 +10,4 @@ breengel-stream = { path = "../stream" }
 
 [dev-dependencies]
 libgfx-ref = { path = "../libgfx-ref" }
+libshape = { path = "../libshape" }
