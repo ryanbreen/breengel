@@ -278,14 +278,15 @@ pub fn blit_stretched(dst: &mut Surface, src: &dyn Source, to: Rect, from: Rect)
     if v.is_empty() {
         return;
     }
+    let shrinking = |texel| abi::draw::box_steps([from.w, from.h, to.w, to.h].map(|side| side as u32), texel);
     let (pipe, cost) = if shrinks {
-        (pipeline::BOX_FILTER, abi::draw::box_steps([from.w, from.h, to.w, to.h].map(|side| side as u32), steps(pipeline::BOX_FILTER)))
+        (pipeline::BOX_FILTER, shrinking(steps(pipeline::BOX_FILTER)))
     } else {
         (pipeline::NEAREST_SCALED, steps(pipeline::NEAREST_SCALED))
     };
     // A device gives up on a pixel that is the mean of too many (docs/stream.md): that is shrunk twice, each time by
     // at most 128, which takes a picture as large as there is to one pixel.
-    if cost > abi::limits::PIXEL {
+    if shrinks && abi::draw::steps(pipe).is_some_and(|texel| shrinking(texel) > abi::limits::PIXEL) {
         let once = |from: i32, to: i32| (to as i64 * 128).min(from as i64) as i32;
         let between = Rect { x: 0, y: 0, w: once(from.w, to.w), h: once(from.h, to.h) };
         let small = Surface::storage(between.w as usize, between.h as usize, Format::BGRX).map_err(|e| match e {

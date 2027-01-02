@@ -293,7 +293,7 @@ pub enum Blending {
 
 /// What the contract of one system has otherwise, or besides. `()` has nothing of the kind.
 pub trait Rules {
-    /// Steps of work in one pixel of one instance.
+    /// Steps of work in one pixel of one instance, by the numbers of [`super::draw::steps`].
     const PIXEL: u64 = limits::PIXEL;
     /// What [`super::draw::steps`] says, or more, where the system's device takes longer for a pipeline.
     fn steps(pipe: u32) -> Option<u64> {
@@ -508,7 +508,8 @@ fn each<S: Rules, K: Sink>(words: &(impl Words + ?Sized), resolver: &impl Resolv
                 let t = target.ok_or(error::NO_TARGET)?;
                 let pipe = words.word(at + 2);
                 if pipe & 0x8000_0000 != 0 { return Err(error::FILTERED_SAMPLER); }
-                let weight = S::steps(pipe).filter(|_| pipe < S::PIPELINES).ok_or(error::BAD_PIPELINE)?;
+                let listed = d::steps(pipe).filter(|_| pipe < S::PIPELINES).ok_or(error::BAD_PIPELINE)?;
+                let weight = S::steps(pipe).unwrap_or(listed);
                 let color = words.word(at + 3);
                 let texture = handle_at(words, at + 4);
                 let buffer = handle_at(words, at + 6);
@@ -587,15 +588,14 @@ fn each<S: Rules, K: Sink>(words: &(impl Words + ?Sized), resolver: &impl Resolv
                             // The clip is inside the glyph's box.
                             let row = a[4] as u64 + (y as i64 - a[1] as i32 as i64) as u64 * 32;
                             let crossings = (resolver.buffer_word(buffer, row + 32) - resolver.buffer_word(buffer, row)) as u64;
-                            let one = (1 + crossings) * weight;
-                            if one > S::PIXEL { return Err(error::WORK_LIMIT); }
-                            steps = steps.saturating_add(one * (r[2]-r[0]) as u64);
+                            if (1 + crossings) * listed > S::PIXEL { return Err(error::WORK_LIMIT); }
+                            steps = steps.saturating_add((1 + crossings) * weight * (r[2]-r[0]) as u64);
                         }
                         steps
                     } else if pipe == pipeline::BOX_FILTER {
-                        let one = d::box_steps([a[6], a[7], a[2], a[3]], weight);
-                        if one > S::PIXEL { return Err(error::WORK_LIMIT); }
-                        area(r).saturating_mul(one)
+                        let sides = [a[6], a[7], a[2], a[3]];
+                        if d::box_steps(sides, listed) > S::PIXEL { return Err(error::WORK_LIMIT); }
+                        area(r).saturating_mul(d::box_steps(sides, weight))
                     } else { area(r) * weight };
                     let steps = steps.saturating_add(area(r) * clips);
                     let pass = plan.begin(&mut at_it)?;

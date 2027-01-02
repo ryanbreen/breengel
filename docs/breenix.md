@@ -53,7 +53,7 @@ commands, and a pipeline from `Rules::PIPELINES` on, where `Rules::PAINTS` is `f
 devices is said there.
 
 `Rules::steps` counts more than `draw::steps` for the pipelines that VirGL takes longer for, and `gpu::steps` says the same numbers to `libgfx`.
-`Rules::PIXEL` counts in these steps, as every limit does. It cannot be more than `limits::PIXEL`: a kernel whose limit is does not build.
+`Rules::PIXEL` counts in the steps of `draw::steps`. It cannot be more than `limits::PIXEL`: a kernel whose limit is does not build.
 
 ## Gus Kit
 
