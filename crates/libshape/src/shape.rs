@@ -7,6 +7,7 @@ use core::ops::Range;
 use crate::data::Budget;
 use crate::face::Face;
 use crate::layout::{self, class, flag, Features, Item, Joiners, Kinds, Place, Work};
+use crate::pieces::{self, Piece};
 use crate::unicode::{self, gc, joining, syllabic, Script};
 use crate::{aat, clusters, indic, Tag};
 
@@ -120,26 +121,12 @@ pub struct Plan {
     shares: Vec<f32>,
 }
 
-/// The longest text that is shaped at once. A longer one is cut at a space, or between two letters where it has none.
-const PIECE: usize = 1024;
-/// The last place up to `cut` where neither a mark nor a letter that is joined by a virama or a joiner comes next.
-fn between_letters(text: &str, from: usize, cut: usize) -> usize {
-    let mut at = cut;
-    while let (Some(last), Some(next)) = (text[..at].chars().next_back(), text[at..].chars().next()) {
-        let joins = |c: char| matches!(c, '\u{200c}' | '\u{200d}');
-        if !(unicode::of(next.into()).is_mark() || joins(next) || joins(last) || unicode::of(last.into()).class() == 9) { return at; }
-        at -= last.len_utf8();
-        if at <= from { break; }
-    }
-    cut
-}
-/// What may be done to make a plan, and to shape one piece of text: so much for the piece and for each of its characters, up
-/// to a limit. When it is spent, the text is drawn without the rules that were not reached. The system fonts that want most
-/// take 11,000 for a character.
+/// What may be done to make a plan, and to shape what is shaped at a time: so much for all of it and for each of its bytes, of which there
+/// are `pieces::MOST` at most. When it is spent, the text is drawn without the rules that were not reached. The system font that wants
+/// most takes 4,500 for a byte of the text that is worst for it.
 const MAKING: u32 = 4_000_000;
 const SHAPING: u32 = 2_000_000;
-const EACH: u32 = 16_000;
-const MOST: u32 = 7_000_000;
+const EACH: u32 = 5_000;
 
 const ON: [&Tag; 6] = [b"rlig", b"rclt", b"calt", b"clig", b"liga", b"mset"];
 const PLACES: [&Tag; 8] = [b"abvm", b"blwm", b"curs", b"dist", b"kern", b"mark", b"mkmk", b"palt"];
@@ -354,30 +341,32 @@ impl Plan {
     /// Shape `text`, and add its glyphs to `out` in the order in which they are drawn, from the left.
     pub fn shape(&self, text: &str, out: &mut Vec<Glyph>) {
         let first = out.len();
-        let mut from = 0;
-        while from < text.len() {
-            let mut to = text.len();
-            if to - from > PIECE {
-                let mut cut = from + PIECE;
-                while !text.is_char_boundary(cut) { cut -= 1; }
-                to = text[from..cut].rfind(' ').map_or_else(|| between_letters(text, from + PIECE / 2, cut), |i| from + i + 1);
-            }
+        for Piece { with, own } in pieces::pieces(text) {
             let done = out.len();
-            if crate::guarded(|| self.piece(text, from..to, out)).is_none() {
+            let budget = Budget::new(SHAPING + EACH * with.len() as u32);
+            if crate::guarded(|| self.piece(text, with, &own, &budget, out)).is_none() {
                 // The box that stands for a missing glyph, for each character.
                 out.truncate(done);
                 let advance = self.face.units() / 2.0;
-                out.extend(text[from..to].char_indices().map(|(i, _)| Glyph { id: 0, cluster: (from + i) as u32, advance, x: 0.0, y: 0.0 }));
+                out.extend(text[own.clone()].char_indices().map(|(i, _)| Glyph { id: 0, cluster: (own.start + i) as u32, advance, x: 0.0, y: 0.0 }));
             }
-            from = to;
         }
         if self.backward { out[first..].reverse(); }
     }
+    /// The same in one piece, however long it is, and without an end to the work. It says how many steps that took. This is for the
+    /// tests, which hold the pieces against it.
+    #[doc(hidden)]
+    pub fn shape_whole(&self, text: &str, out: &mut Vec<Glyph>) -> u32 {
+        let (first, budget) = (out.len(), Budget::new(u32::MAX));
+        self.piece(text, 0..text.len(), &(0..text.len()), &budget, out);
+        if self.backward { out[first..].reverse(); }
+        u32::MAX - budget.left()
+    }
 
-    fn piece(&self, text: &str, range: Range<usize>, out: &mut Vec<Glyph>) {
+    /// Shape `range` of a text, and add the glyphs of what is in `own` of it.
+    fn piece(&self, text: &str, range: Range<usize>, own: &Range<usize>, budget: &Budget, out: &mut Vec<Glyph>) {
         let mut items = self.characters(text, range.clone());
         if items.is_empty() { return; }
-        let budget = &Budget::new((SHAPING + EACH * items.len() as u32).min(MOST));
         for (r, bit, set) in &self.ranged {
             for it in items.iter_mut().filter(|it| r.contains(&(it.cluster as usize))) { if *set { it.mask |= bit } else { it.mask &= !bit } }
         }
@@ -429,7 +418,7 @@ impl Plan {
         }
         layout::resolve(&mut places, self.backward);
         if self.lifts { self.lift(budget, &items, &mut places); }
-        out.extend(items.iter().zip(&places).filter(|(it, _)| it.flags & flag::HIDDEN == 0).map(|(it, p)| Glyph { id: it.glyph, cluster: it.cluster, advance: p.advance, x: p.x, y: p.y }));
+        out.extend(items.iter().zip(&places).filter(|(it, _)| it.flags & flag::HIDDEN == 0 && own.contains(&(it.cluster as usize))).map(|(it, p)| Glyph { id: it.glyph, cluster: it.cluster, advance: p.advance, x: p.x, y: p.y }));
     }
 
     /// Put each mark in the middle above its letter or below it, clear of it and of the marks before.

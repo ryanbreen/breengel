@@ -1165,8 +1165,15 @@ it gives is in the font's own units, where y goes up.
 
 A font may be damaged or made to do harm. What is wrong in one glyph or one rule leaves out that glyph or rule. Nothing in a font can be read without a budget, and
 each read and each turn of a loop takes a step from it: 4 million to read a font, and as many for a plan, 1 million for an outline, 4 million for a glyph in
-colors, and up to 7 million for a piece of text. A piece has at most 1,024 bytes and ends at a space, or between two letters where there is none. The system fonts
-that want most take about 11,000 steps for a letter, and a step takes one to three nanoseconds. Past its budget a text stays as it is so far, and a glyph is left out.
+colors, and for text 2 million and 5,000 more for each byte of what is shaped at a time. That is at most 1,024 bytes. The system font that wants most
+takes 4.6 million steps for the 1,024 bytes that are worst for it, where it may take 7.1 million, and a step takes one to five nanoseconds. Past its budget a text
+stays as it is so far, and a glyph is left out.
+
+A longer text is shaped in pieces, which changes none of its glyphs and places. A piece ends after a space, or else where two letters neither join nor belong to one
+syllable, and it is shaped with 48 to 192 bytes of the text on each side, whose glyphs are then left out. So a letter has the form that its neighbors give it, and a
+pair its distance, across the end of a piece too. Where hundreds of letters are joined without an end, they keep their forms, and only a font whose words
+slope begins at the baseline again with each piece.
+
 Numbers of a font are of a type whose sums and products stop at its largest. Should a panic come from a font all the same, the feature `std`, which is on by
 itself, catches it: a piece of text is then a box for each of its characters.
 
