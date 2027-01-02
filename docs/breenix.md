@@ -1,13 +1,7 @@
 # How Breenix takes this repository
 
-[Breenix](https://github.com/ryanbreen/breenix) still has copies of its own of these libraries, under `libs/`. This page has the steps by
-which it takes them from here, as it takes Wonderland and Gus Kit: a checkout that links lead to. Steps 1 to 3, 5 to 8, and 11 were tried once in a build
-folder of Breenix, on its commit `a6198373ecbf`, and nothing was merged. After these steps its desktop, its programs, its suite, Gus Kit, and this
-repository's example build for ARM64, and so does its kernel. Its tests that read or include the libraries pass, but for three that need a
-Linux container and were not run. Built for x86-64, the example drew its first frame on a computer that runs Breenix, and the file is the same, byte for byte, as
-the one from macOS (`breengel-example --picture FILE`). Breenix's own suite was not run on the new libraries.
-
-Until then the copies are the ones that count. What changes in them goes here too, or it is lost on the day of the move.
+[Breenix](https://github.com/ryanbreen/breenix) has no copy of these libraries. Its `breengel.toml` names a commit of this repository, its
+`scripts/lanes.py breengel` puts that commit into `build/breengel`, and links lead there, as they do to Wonderland and Gus Kit.
 
 ## What is where
 
@@ -15,70 +9,53 @@ Until then the copies are the ones that count. What changes in them goes here to
 it through a link, so that its paths lead into Breenix's `libs/`:
 
 ```
-breengel      -> build/breengel                     the checkout, which scripts/lanes.py moves
-libs/NAME     -> ../breengel/crates/NAME            14 libraries
-libs/system   -> ../breengel/breenix/system         the seam
+breengel                     -> build/breengel                       the checkout
+libs/NAME                    -> ../breengel/crates/NAME              14 libraries
+libs/system                  -> ../breengel/breenix/system           the seam
+libs/gpu-abi/src/breengel    -> ../../../breengel/crates/stream/src  the stream and its check, as a module
 ```
 
 Every other crate says `breengel-system = { path = "../system" }`. Here that is macOS's, and there, through the links, Breenix's. Cargo takes
 `..` off a path without looking at links, which is what makes this work. It does look at them when it is started inside one, so start it from
 Breenix's top folder with `--manifest-path`.
 
-## The steps
+## One check of the stream
 
-In Breenix:
+The kernel checks a program's drawing commands with the files of `crates/stream`. They are a module of its crate `gpu-abi`, and not a crate
+that it depends on, so the kernel gets no new dependency. For that reason a file in `crates/stream/src` names the others with `super::`, and never
+with `crate::`, and it uses nothing outside `core` and `alloc`. What only Breenix has stays in `gpu-abi`: its system calls, the command with which its
+tests time the device, and its smaller limits, which it says through `stream::Rules`. The kernel's translator for VirGL takes the copies of a blended draw from
+`blend::Group`, as the check counts them, so what is counted is what is done.
 
-1. Remove `libs/` `bgl`, `breengel`, `console-font`, `libbui`, `libclipboard`, `libfont`, `libgfx`, `libgfx-pixel`, `libgfx-ref`, `libicon`,
-   `libimg`, `libimg-encode`, `libjson`, and `libpixcheck`, and make the links above, with one more for `libshape`, which Breenix does not have yet. Ignore `breengel` as `guskit` is ignored where a
-   script lists files.
-2. In the `Cargo.toml` at the top, take `libs/libclipboard` out of `members`, and add `breengel`, `libs/system`, `libs/breengel`, `libs/bgl`,
-   `libs/libbui`, and `libs/libclipboard` to `exclude`. Add `breengel-system = { path = "libs/system" }` to `dev-dependencies`, and with its own path to
-   `tools/ui-host-tests` and `tools/gfx-refgen`: they include files of the libraries, which name that crate.
-3. In `scripts/lanes.py`, add `'breengel': 'breengel'` to `LINKS` and `'breengel': 'BreenGL'` to `TITLES`. `BREENGEL` then names the repository, as
-   `GUSKIT` does.
-4. In `userspace/programs/build.sh`, fetch a checkout that is missing, as the two lines above it do.
-5. Change the programs in the places below.
-6. Move the tests that need Breenix's files to `tools/ui-host-tests/tests`: `uitest_app`, `uitest_keyboard`, the launcher's part of `rows`, the window
-   title's part of `look`, `boot_producers` and `stage` of `libgfx-ref`, and `store` of `libclipboard`.
-7. Change the tests that read a library's source: `font_scratch_packing`, `gfx_batch_order`, `gfx_device_contention`, `ui_tree_page`,
-   `window_dispatch_diagnostic`, `scaled_blit_admission`, `blauncher_present`, and `input_watermark_order`. The lock is in `libs/system/src/shared/slot.rs` now, a window's
-   tree pages and its frame's time are in `libs/system/src/window.rs`, and a stand-in for the system is a stand-in for `breengel-system`.
-8. Remove `scripts/host-test-graphics.sh` with its part of `scripts/host-checks.py`, and the entries of `libgfx-ref` in `scripts/frozen-copies.json` and
-   `.gitattributes`. The libraries' own tests run here.
-9. In `tools/bdev`, know a third checkout beside `WONDERLAND` and `GUSKIT`. A program has to be built again when a library that it uses changed between two
-   commits of this repository, and the kernel when `console-font` or `libpixcheck` did, which `IMAGE_INPUTS` lists. This is the largest of the three steps that were not tried.
-10. In `scripts/gate-artifacts.py`, list this checkout's files, as it does for Gus Kit.
-11. Bring every `Cargo.lock` up to date that names one of the libraries. Only `breengel-system` is new in them.
+## A change here that Breenix needs
 
-In Gus Kit nothing changes for Breenix: its paths `../../libs/NAME` go on working. To run on a Mac as well it needs the two changes at the end.
+1. Make it here, with this repository's tests.
+2. In Breenix, write its commit into `breengel.toml`, and change what the programs or the kernel need with it, in one commit.
+3. Breenix's suites `breengel`, `gui-apps`, `window-manager`, and `gpu` say whether the desktop still draws as it did.
 
-## What changes in Breenix's programs
+To try one before it is a commit of this repository's main branch, name a branch or a folder: `scripts/lanes.py breengel PATH` for a build in the
+checkout, `scripts/lanes.py run --breengel PATH` in a lane, and `bdev sync-userland --commit REF --breengel PATH` for a computer that runs Breenix.
+Breenix's `docs/lanes.md` has more of this, and its `tools/bdev/README.md` says when a program or the kernel is built again.
 
-| Where | Before | After |
-| --- | --- | --- |
-| `bwm/drag_socket.rs` | `breengel::drag::PATH` | `breengel::system::drag::PATH` |
-| `bgallery/pages/progress_bars.rs` | `is_cancelled()` | `is_canceled()` |
-| `suite_breengel/stage_painter.rs`, `uitest_suite/proof_wm_checks.rs` | a field `colour` | `color` |
-| `suite_breengel/main.rs` | its own surface with guarded edges | the one in `crates/suite/src/guarded.rs`, by `#[path]` |
-| `suite_breengel/raster.rs`, `suite_breengel/widgets.rs` | pointers into that surface | `fb().memory_mut()` and `bytes()` |
-| `suite_breengel/main.rs` | `FrameBuf::from_raw`, which is unsafe | `FrameBuf::over`, which owns its pixels |
-
-Everything else compiles as it is. `libbreenix` stays what Breenix's programs use for all that is not drawing.
+The tests that need Breenix's files are in its `tools/ui-host-tests`: those of its windows' tree, its launcher, its window titles, its boot pictures, and
+its clipboard. The libraries' own tests run here.
 
 ## What it costs there
 
-Nothing for each command: `breenix/system` passes the kernel's calls on with `pub use`, so a command stream goes from the library to the kernel as
-before, with no allocation and no copy between. `tests/agreement.rs` there compares this repository's validator of streams with the kernel's on
-50,000 streams with something changed in each. This one refuses what the kernel refuses, and two things more: a source rectangle that leaves
-its texture, and a stream that costs more than its limit of work. Where both take a stream, they count the same area for it.
+Nothing for each command: `breenix/system` passes the kernel's calls on with `pub use`, so a command stream goes from the library to the kernel
+with no allocation and no copy between. `breenix/system/tests/agreement.rs` holds the numbers of events and of a window's state to the kernel's.
 
 ## What its kernel does not have yet
 
-`PAINT`, `CLIP`, and the pipelines `COVERAGE_OVER` and `SOLID_OVER` of [stream.md](stream.md). Until it has them `gpu::PAINTS` is `false` there, and
-what [section 26](breengel.md#26-paints-glyphs-and-paths) adds is not drawn. Nothing that Breenix's programs draw today needs them. `breenix/system` takes the numbers of these
-commands from `crates/stream`, by way of the link `breengel`, so no link is added.
+`PAINT`, `CLIP`, and the pipelines `COVERAGE_OVER` and `SOLID_OVER` of [stream.md](stream.md). The shared check refuses the two commands, and a pipeline from
+`Rules::PIPELINES` on, unless the system's `stream::Rules` say that it has them (`Rules::PAINTS`). Until Breenix's do, `gpu::PAINTS` is `false` there, and
+what [section 26](breengel.md#26-paints-glyphs-and-paths) adds is not drawn. Nothing that Breenix's programs draw today needs them. `breenix/system` takes
+the numbers of these commands from `crates/stream`, by way of the link `breengel`.
 
-## Two changes for Gus Kit on a Mac
+`Rules::PIXEL` counts in the steps of `draw::steps`, as every limit does. It cannot be more than `limits::PIXEL`: a kernel whose limit is does not build.
 
-- The folder of fonts is the one that holds `breengel::system::fonts::display()`, and not `/usr/share/fonts`.
-- Its own dark look is one that Breenix's desktop settings name. Where there are none it says `breengel::look::keep("current", true)`.
+## Gus Kit
+
+[Gus Kit](https://github.com/ryanbreen/guskit) names the libraries as `../../libs/NAME`. In a Breenix checkout these are the links above, so it draws
+with the same commit as the rest of the desktop. Its source is the same for macOS, where the links have to lead to `crates`, with `libs/system`
+to macOS's. There it also needs a stand-in for what it takes of libbreenix itself: sound, sockets, and files. That is in no repository yet.

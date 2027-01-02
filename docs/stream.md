@@ -93,6 +93,9 @@ A `PAINT` draws one shape, and its rectangles are only where it is drawn. Its bl
 | 5 shadow | the color, by how much of a Gaussian around the pixel falls on the box. With round corners it is summed in 16 strips |
 | 6 blur | the sum of `2n − 1` texels across, or down with `DOWN`, by their weights in 65,536ths |
 
+No sample of a picture reads outside of the rectangle of words 40 to 43. Beyond its sides the texels of its edge go on. With `REPEAT` it begins
+again: a place is brought into the rectangle by taking whole sizes away, and what rounding leaves before the first texel is in the last one.
+
 The flags are the blend mode (bits 0 to 4), `HOLE` (5), `OPAQUE` (6: alpha becomes 255), `REPEAT` (7), `NEAREST` (8), `SOLID` (9: a
 picture's alpha is taken as 255), `RED` (10) and `ALPHA` (11: a picture's channel says how much there is of the color), `INSIDE` (12: a shadow is
 where its box is not), and `DOWN` (13). Blend modes 0 to 15 are those of W3C's
@@ -130,8 +133,14 @@ texel. A rectangle of no pixels names no texels.
 
 Work is what a stream costs a device. Each command counts 2¹² steps and each instance 2⁸, drawn or not. To begin on a target
 counts 2¹⁹: for a `CLEAR` of all of it, for each `COPY`, and for the first draw after either or after a `BEGIN` of another target.
-That is one price for every size, because a device was measured to take as long for a small target as for a large one. Then each
-pixel counts, by its pipeline:
+That is one price for every size, because a device was measured to take as long for a small target as for a large one.
+
+A blended command, which each `PAINT` is, may count 2¹⁹ too. A device that blends with a copy of the target leaves the target to make it, and comes
+back. Blended commands that keep apart share a copy, so a line of text needs one. A command that lies on what was drawn since
+then needs another, and so does one that comes after 64 boxes or that is the fifth place far from the others.
+`breengel_stream::blend` has the rule, and a translator makes its copies by it.
+
+Then each pixel counts, by its pipeline:
 
 | Steps of a pixel | Pipelines |
 | --- | --- |
@@ -146,9 +155,11 @@ pixel counts, by its pipeline:
 These are what a pixel was measured to take beside one of `SOLID`, over 16.8 million pixels, rounded up. A whole screen of a gradient is
 one rectangle. Breenix's kernel has prices of its own, and `libgfx` asks the system for them.
 
-A blended command also counts the pixels of the box around its rectangles. The one pixel's limit is there because a device gives
-up on a pixel that takes too long, and everything it holds is then lost. A picture that shrinks by more than that allows is
-shrunk in two steps, as `libgfx` does.
+A blended command also counts the pixels that are copied for it: those of the box around its rectangles, and, where that joins
+the copy of an earlier one, the pixels between the two, which are at most 2¹⁶ for a command and 2²⁴ for a stream.
+
+The one pixel's limit is there because a device gives up on a pixel that takes too long, and everything it holds is then lost. A
+picture that shrinks by more than that allows is shrunk in two steps, as `libgfx` does.
 
 On an M-series Mac, the slowest streams that these limits let through took about half a second, and two readings 1.2 and 1.35 seconds.
 They are those of some 4,000 changes of target or copies. All others that were tried took less than 0.2 seconds.

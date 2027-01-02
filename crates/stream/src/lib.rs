@@ -2,12 +2,16 @@
 //! and a stream of commands, each with whole-number operands. `docs/stream.md` says what every command
 //! draws, to the pixel.
 //!
-//! Breenix's kernel takes the same stream. It has a definition of its own, and `breenix/system` checks
-//! that the two agree.
+//! Breenix's kernel takes the same stream, and checks it with this crate: it needs neither `std` nor, without the
+//! feature `alloc`, an allocator. The words and their encoders are there either way, and the validator with the feature.
+//! What is Breenix's own in the contract is a [`stream::Rules`] there.
 #![no_std]
 #![forbid(unsafe_code)]
+#![cfg_attr(not(feature = "alloc"), allow(dead_code))]
+#[cfg(feature = "alloc")]
 extern crate alloc;
 
+pub mod blend;
 pub mod draw;
 pub mod paint;
 pub mod stream;
@@ -112,10 +116,12 @@ pub mod limits {
     pub const COMMAND: u64 = 1 << 12;
     pub const INSTANCE: u64 = 1 << 8;
     /// Steps for each time that the device begins on a target: for a `CLEAR` of all of it, for a `COPY`, and
-    /// for the first draw after either, or after a `BEGIN` of another target.
+    /// for the first draw after either, or after a `BEGIN` of another target. Also for a blended draw that needs a
+    /// copy of its own (`blend`), because a device that copies for it leaves the target and comes back.
     pub const PASS: u64 = 1 << 19;
-    /// What a second blended draw into a target is charged for the pixels between the draws' boxes,
-    /// and all of them together.
+
+    /// The pixels that a copy for a blended draw may take besides the draw's own, which are between its box and that
+    /// of an earlier draw, and all of them in a stream.
     pub const COPY_BETWEEN: u64 = 1 << 16;
     pub const COPIES_BETWEEN: u64 = 1 << 24;
     pub const STREAM_BYTES: u64 = 80 << 20;
@@ -141,10 +147,10 @@ pub mod upload_source {
     }
     pub const fn fits(source: u32, kind: u32, format: u32) -> bool {
         match kind {
-            crate::kind::BUFFER => source == R8,
-            crate::kind::TEXTURE => match format {
-                crate::format::R8 => source == R8,
-                crate::format::B8G8R8A8 | crate::format::R8G8B8A8 => matches!(source, B8G8R8A8 | R8G8B8A8 | B8G8R8 | R8G8B8),
+            super::kind::BUFFER => source == R8,
+            super::kind::TEXTURE => match format {
+                super::format::R8 => source == R8,
+                super::format::B8G8R8A8 | super::format::R8G8B8A8 => matches!(source, B8G8R8A8 | R8G8B8A8 | B8G8R8 | R8G8B8),
                 _ => false,
             },
             _ => false,

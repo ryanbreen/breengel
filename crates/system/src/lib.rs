@@ -11,6 +11,7 @@ mod shared {
     pub mod font_file;
     pub mod memory;
     pub mod more;
+    pub mod open;
     pub mod slot;
     pub mod tree_page;
 }

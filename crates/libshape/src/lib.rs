@@ -10,6 +10,8 @@
 #![forbid(unsafe_code)]
 #![no_std]
 extern crate alloc;
+#[cfg(feature = "std")]
+extern crate std;
 
 mod aat;
 mod bidi;
@@ -28,6 +30,15 @@ mod vary;
 
 /// A name of four letters, as fonts have them for tables, scripts, languages, features, and axes.
 pub type Tag = [u8; 4];
+
+/// What `read` gives. What a font says is never trusted, and no panic is known that one could cause; should there be one, it is
+/// caught here, and what was asked for is missing. Nothing that `read` may leave half done is used after that.
+fn guarded<T>(read: impl FnOnce() -> T) -> Option<T> {
+    #[cfg(feature = "std")]
+    return std::panic::catch_unwind(core::panic::AssertUnwindSafe(read)).ok();
+    #[cfg(not(feature = "std"))]
+    Some(read())
+}
 
 pub use bidi::{reorder, scripts, Levels, Run};
 pub use emoji::emoji;

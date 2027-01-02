@@ -1,5 +1,6 @@
 //! A helper that shuts itself off from files, the network, and other programs, and then tries to reach them. What it
-//! tried, and what came of it, goes to the program that started it: `breengel-example --helper`.
+//! tried, and what came of it, goes to the program that started it: `breengel-example --helper`. What needs more than
+//! Rust's library, such as the clipboard and the drivers of the kernel, is tried by `crates/system/tests/shut_off.rs`.
 #![forbid(unsafe_code)]
 
 use std::fs::{self, File};
@@ -55,8 +56,10 @@ fn main() -> io::Result<()> {
         let say = |r: &Result<(), String>| r.as_ref().map_or_else(|e| e.clone(), |()| "yes".into());
         writeln!(line, "{name:36} {:42} {}", say(&before), say(after))?;
     }
-    let held = all.iter().zip(&after).all(|((name, _), r)| r.is_err() || STILL.contains(name));
-    writeln!(line, "shut off: {off:?}, and {}", if held { "it holds" } else { "it does NOT hold" })?;
+    let all_was_done = matches!(off, Ok(()) | Err(breengel::helper::Open::Drivers));
+    let held = all_was_done && all.iter().zip(&after).all(|((name, _), r)| r.is_err() || STILL.contains(name));
+    let off = off.map_or_else(|open| open.to_string(), |()| "shut off".into());
+    writeln!(line, "{off}, and {}", if held { "it holds" } else { "it does NOT hold" })?;
     // The line itself goes on working.
     let mut heard = [0; 5];
     line.read_exact(&mut heard)?;

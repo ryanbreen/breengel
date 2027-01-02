@@ -5,5 +5,10 @@ edition = "2021"
 license = "MIT OR Apache-2.0"
 description = "Text shaping: which glyphs of a font a text becomes, and where they go"
 
+[features]
+default = ["std"]
+# Catches a panic in the reading of a font, which then costs a glyph and not the program.
+std = []
+
 [dependencies]
 libfont = { path = "../libfont" }

@@ -2,7 +2,7 @@
 
 use breengel_stream::{
     draw::{self, Instance},
-    format, limits, pipeline as p,
+    format, limits, paint, pipeline as p,
     stream::{self, encode, error, Blending, Plan, Refusal, Resolver, Sink, SourceInfo, TargetInfo},
 };
 
@@ -233,6 +233,16 @@ fn what_is_not_a_pixel_costs_too() {
     assert_eq!(overhead(&|words| { dot(words, TARGET); encode::copy(words, COLORED, [0, 0, 1, 1], OTHER, [0, 0]); dot(words, TARGET) }),
         Ok(5 * command + 3 * instance + 3 * pass));
 
+    // A blended draw that lies on an earlier one needs a copy of its own, for which a device leaves the target.
+    let over = |words: &mut Vec<u32>, x: i32| one(words, p::OVER, COLORED, [x, 0, x + 1, 1], &[x, 0, 0, 0]);
+    let blends = |f: &dyn Fn(&mut Vec<u32>)| after_begin(f).map(|plan| (plan.overhead - limits::COMMAND * u64::from(plan.commands) - limits::INSTANCE * plan.instances, plan.shared));
+    assert_eq!(blends(&|words| (0..60).for_each(|x| over(words, x))), Ok((pass, 1)), "a line of characters");
+    assert_eq!(blends(&|words| (0..60).for_each(|_| over(words, 0))), Ok((60 * pass, 60)));
+    assert_eq!(blends(&|words| { encode::clear(words, 0); over(words, 0) }), Ok((2 * pass, 1)));
+    assert_eq!(blends(&|words| { encode::copy(words, COLORED, [0, 0, 1, 1], TARGET, [0, 0]); over(words, 0) }), Ok((2 * pass, 1)));
+    assert_eq!(blends(&|words| { over(words, 0); encode::draw(words, p::SOLID, 0, &[[5, 0, 6, 1]]); over(words, 2); over(words, 5) }), Ok((2 * pass, 2)),
+        "what was drawn in between counts where a blended draw meets it");
+
     // The most changes of target that a stream can have, and the most commands that do nothing.
     let most = |part: &dyn Fn(&mut Vec<u32>, u64)| {
         let mut words = Vec::new();
@@ -245,6 +255,9 @@ fn what_is_not_a_pixel_costs_too() {
     };
     assert_eq!(most(&|words, i| dot(words, TARGET + i % 2)) / 2, 4031);
     assert_eq!(most(&|words, _| encode::copy(words, COLORED, [0, 0, 1, 1], TARGET, [0, 0])), 4062);
+    let blend = pass + command + instance + draw::steps(p::OVER).unwrap() + 1;
+    assert_eq!(blend, 528_643);
+    assert_eq!(most(&|words, i| match i { 0 => encode::begin(words, TARGET), 1..=5000 => over(words, 0), _ => () }), 1 + ((limits::WORK - command) / blend) as u32);
     assert_eq!(most(&|words, i| encode::begin(words, TARGET + i % 2)), 1 << 19);
 }
 
@@ -272,4 +285,36 @@ fn a_pixel_has_a_limit() {
     let most = (limits::PIXEL / draw::steps(p::COVERAGE_SPANS).unwrap()) as u32 - 1;
     assert!(spans(most).is_ok());
     assert_eq!(spans(most + 1), Err(error::WORK_LIMIT));
+}
+
+/// A paint reads what is below it, so it pays for a copy as a blended draw does: one that lies apart shares the last
+/// one's, and one that lies on it needs its own. A system that does not say that it has paints refuses them.
+#[test]
+fn a_paint_is_a_blended_draw_and_not_every_system_s() {
+    let painted = |rects: &[[i32; 4]]| {
+        let mut words = Vec::new();
+        encode::begin(&mut words, TARGET);
+        let mut block = [0; paint::block::WORDS];
+        for (at, v) in [(0, 1.0f32), (4, 1.0), (8, 50.0), (9, 50.0), (18, 1.0), (19, 1.0)] {
+            block[at] = v.to_bits();
+        }
+        rects.iter().for_each(|r| paint::encode(&mut words, paint::source::COLOR, 0, 0, &block, &[*r]));
+        words
+    };
+    let count = |rects| check(&painted(rects)).map(|plan| (plan.shared, plan.work())).expect("good paints");
+    let (apart, over) = (count(&[[0, 0, 10, 10], [10, 0, 20, 10]]), count(&[[0, 0, 10, 10], [9, 0, 19, 10]]));
+    assert_eq!((apart.0, over.0), (1, 2));
+    assert_eq!(over.1 - apart.1, limits::PASS);
+
+    struct Older;
+    impl stream::Rules for Older {}
+    for words in [painted(&[[0, 0, 10, 10]]), {
+        let mut words = painted(&[]);
+        paint::encode_clips(&mut words, &[]);
+        words
+    }] {
+        let refusal = stream::walk_by::<Older>(&words[..], &Names::default(), Blending::Apart, &mut ()).expect_err("it has no paints");
+        assert_eq!((refusal.index, refusal.error), (1, error::UNKNOWN_COMMAND));
+        check(&words).expect("where there are paints");
+    }
 }

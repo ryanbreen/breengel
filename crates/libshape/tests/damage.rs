@@ -1,7 +1,7 @@
 //! Damaged fonts: none may stop the program, keep it for long, or make it ask for much memory.
 //!
 //! The run of every day damages the fonts of this repository a few thousand times. `FONTS` is a folder of more of them, and
-//! `ROUNDS` how often each is damaged.
+//! `ROUNDS` how often each is damaged. A panic that the library catches counts as one.
 
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering::Relaxed};
@@ -77,7 +77,8 @@ fn damaged_fonts_do_no_harm() {
     let rounds: usize = std::env::var("ROUNDS").ok().and_then(|r| r.parse().ok()).unwrap_or(400);
     let (next, done, shaped, slowest) = (AtomicUsize::new(0), AtomicUsize::new(0), AtomicUsize::new(0), AtomicU64::new(0));
     let failed = std::sync::Mutex::new(Vec::new());
-    std::panic::set_hook(Box::new(|_| {}));
+    thread_local!(static PANIC: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) });
+    std::panic::set_hook(Box::new(|info| { let what = info.to_string().replace('\n', " "); PANIC.with(|p| { p.borrow_mut().get_or_insert(what); }) }));
     std::thread::scope(|s| {
         for _ in 0..std::thread::available_parallelism().map_or(4, |n| n.get()).min(8) {
             s.spawn(|| loop {
@@ -105,10 +106,8 @@ fn damaged_fonts_do_no_harm() {
                     let end = if random.next(8) == 0 { random.next(data.len()) } else { data.len() };
                     let chosen = [scripts[random.next(scripts.len())], scripts[random.next(scripts.len())]];
                     let from = Instant::now();
-                    match catch_unwind(AssertUnwindSafe(|| all_of(&data[..end], index, &mut random, &chosen))) {
-                        Ok(n) => { shaped.fetch_add(n, Relaxed); }
-                        Err(e) => failed.lock().unwrap().push(format!("{} round {round}: {}", file.display(), e.downcast_ref::<String>().cloned().or_else(|| e.downcast_ref::<&str>().map(|s| s.to_string())).unwrap_or_default())),
-                    }
+                    if let Ok(n) = catch_unwind(AssertUnwindSafe(|| all_of(&data[..end], index, &mut random, &chosen))) { shaped.fetch_add(n, Relaxed); }
+                    if let Some(what) = PANIC.take() { failed.lock().unwrap().push(format!("{} round {round}: {what}", file.display())); }
                     let time = from.elapsed();
                     slowest.fetch_max(time.as_micros() as u64, Relaxed);
                     if time > Duration::from_secs(3) { failed.lock().unwrap().push(format!("{} round {round}: took {time:?}", file.display())); }

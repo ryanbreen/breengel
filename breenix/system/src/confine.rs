@@ -7,6 +7,8 @@ use libbreenix::error::Error;
 use libbreenix::process::{getpid, PR_SET_NO_NEW_PRIVS};
 use libbreenix::syscall::{nr, raw};
 
+use crate::shared::open::Open;
+
 /// What is asked of a call's arguments, which are numbered from 0. All of it has to hold.
 #[derive(Clone, Copy)]
 enum If {
@@ -240,10 +242,14 @@ struct Program {
 ///
 /// A call that another thread is in when this is made goes on to its end.
 ///
-/// If this fails, the process can do what it could before, but it gets no more privileges from a program that it
-/// starts: with `ESRCH` for a thread that has a filter of its own, and with `EINVAL` from a kernel that cannot give
-/// the filter to threads that already run.
-pub fn shut_off() -> Result<(), Error> {
+/// It says `Ok` or `Open::All`. After the latter the process can do what it could before, but it gets no more
+/// privileges from a program that it starts. The error is `ESRCH` for a thread that has a filter of its own, and
+/// `EINVAL` from a kernel that cannot give the filter to threads that already run.
+pub fn shut_off() -> Result<(), Open> {
+    set().map_err(|Error::Os(e)| Open::All(e))
+}
+
+fn set() -> Result<(), Error> {
     const SET_MODE_FILTER: u64 = 1;
     /// All threads get the filter, or none does, and then the error is ESRCH.
     const TSYNC: u64 = 1 | 16;

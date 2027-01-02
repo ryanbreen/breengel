@@ -11,7 +11,7 @@ the outlines.
 
 | | |
 | --- | --- |
-| Breenix | everything. Breenix still builds from its own copy, and [docs/breenix.md](docs/breenix.md) has the steps for taking this one |
+| Breenix | everything. Breenix builds from this repository ([docs/breenix.md](docs/breenix.md)) |
 | macOS on Apple silicon | windows, the menu bar with a program's own menus, full screen, light and dark, Retina, touchpads, input methods, and the clipboard. Programs that read the screen get a tree of what a window shows, which a test reads as they do. VoiceOver itself, and drags to and from other programs, have not been tried yet |
 | Linux, FreeBSD | not yet. [docs/backends.md](docs/backends.md) says what each needs |
 

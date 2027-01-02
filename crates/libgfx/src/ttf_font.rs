@@ -1,8 +1,8 @@
 //! TrueType geometry on the CPU, coverage and glyph storage on the GPU.
 //! Glyphs live in B8G8R8A8 targets: a cached glyph in a slot of an atlas page,
 //! an uncached one in a never-used region of a scratch target. The coverage of a run of
-//! glyphs is planned on the CPU and sent in as few submissions as the work budget allows
-//!; the atlas waits once for a run, and a caller that reads pixels back waits only
+//! glyphs is planned on the CPU and sent in as few submissions as the work budget allows,
+//! so the atlas waits once for a run, and a caller that reads pixels back waits only
 //! by its READBACK, which waits for the target's writes.
 use alloc::{boxed::Box, sync::Arc, vec, vec::Vec};
 use breengel_system::slot::{Held, Slot};
@@ -29,10 +29,11 @@ pub type Error = FontError;
 /// Parsing, metrics, outline expansion and flattening remain in libfont. A clone shares the
 /// parsed file, so two glyph caches can draw one font without holding it twice.
 /// With the flag, its glyphs are slanted: italic text for a font without a face for it.
+/// It has a number for each of the two, from the one counter that all fonts are known by.
 #[derive(Clone)]
-pub struct Font(Arc<libfont::Font>, bool, u64);
+pub struct Font(Arc<libfont::Font>, bool, [u64; 2]);
 impl libfont::path::Outlines for Font {
-    fn id(&self) -> u64 { self.2 << 1 | u64::from(self.1) }
+    fn id(&self) -> u64 { self.2[usize::from(self.1)] }
     fn em(&self) -> f32 { self.0.units_per_em().into() }
     fn outline(&self, glyph: u32, path: &mut libfont::path::Path) -> Result<(), FontError> {
         let glyph = u16::try_from(glyph).ok().filter(|&g| g < self.0.num_glyphs()).ok_or(FontError::BadGlyph)?;
@@ -42,7 +43,7 @@ impl libfont::path::Outlines for Font {
 }
 impl Deref for Font { type Target = libfont::Font; fn deref(&self) -> &Self::Target { &self.0 } }
 impl Font {
-    pub fn parse(bytes: &[u8]) -> Result<Self, FontError> { libfont::Font::parse(bytes).map(|f| Self(Arc::new(f), false, libfont::path::next_id())) }
+    pub fn parse(bytes: &[u8]) -> Result<Self, FontError> { libfont::Font::parse(bytes).map(|f| Self(Arc::new(f), false, [(); 2].map(|()| libfont::path::next_id()))) }
     pub fn slanted(&self) -> Self { Self(self.0.clone(), true, self.2) }
     fn glyph_outline(&self, g: u16) -> Result<libfont::outline::Outline, Error> {
         let mut outline = self.0.glyph_outline(g)?;
@@ -308,8 +309,8 @@ impl Run {
     /// into the geometry buffer. Returns the last submission's fence.
     fn send(self) -> Result<Option<bgl::Fence>, Error> {
         if self.steps.is_empty() { return Ok(None); }
-        // What a change of target counts in the work, rounded up by the commands (docs/stream.md).
-        const PASS: u64 = (1 << 19) + (1 << 14);
+        // What a change of target counts in the work, and the commands (docs/stream.md).
+        const PASS: u64 = abi::limits::PASS + 4 * abi::limits::COMMAND;
         let budget = abi::limits::WORK / 2;
         let mut held = scratch_lock()?;
         device::with(|d| {

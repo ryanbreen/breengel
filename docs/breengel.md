@@ -698,9 +698,12 @@ uses those TrueType advances. Bitmap-font APIs and their independent text cases 
 ### 14.1 The theme
 
 The colors of the toolkit and the apps, and the sizes a look may change, are fields of `Theme`
-(`crates/libbui/src/theme.rs`). It has three looks: `Theme::current()`, the product's; `Theme::fixture()`, for tests of
+(`crates/libbui/src/theme.rs`). It has four looks: `Theme::current()`, the product's; `Theme::light()`, the same for a light desktop; `Theme::fixture()`, for tests of
 drawing primitives; and `Theme::alt()`, a light look unlike the product's. `look=` in `bwm.conf` names the one bwm and
-Breengel's windows use, `current` by default, and `Theme::active()` returns it.
+Breengel's windows use, and without it they use `current` or `light`, by the system's appearance. `Theme::active()`
+returns the one in use. When the appearance changes, a window has the other look and then gets
+`Event::AppearanceChanged { dark }`, and an app of `breengel::app` is laid out and drawn again. `breengel::look::dark()` says
+which appearance it is, also where the settings name a look.
 
 The widget and text-entry cases, and the ui-testing widget scene with its stored pictures, draw with
 `Theme::fixture()`, not with the product's look:
@@ -1084,7 +1087,8 @@ A gradient has 1 to 64 stops, in the order of their places. Between two stops co
 it has the color of the end, or begins again with `repeat`. Two stops at one place make a hard edge.
 
 A picture that is drawn larger mixes the four nearest pixels, and one that is drawn smaller has the mean of what falls on a pixel, from up to 8 x 8
-samples. With `smooth` off every pixel has the nearest one.
+samples. With `smooth` off every pixel has the nearest one. One of which a pixel has more than 16 texels is made smaller first, by five to sixteen times in
+a step, so four steps are the most that any picture takes, and one of a single texel is drawn at once, however small its box is.
 
 `Texture::from_pixels` makes a picture from rows of BGRA or RGBA, premultiplied or not, and `Texture::replace` writes new pixels over a part
 of it. What was drawn before has what the picture held then.
@@ -1095,8 +1099,13 @@ of it. What was drawn before has what the picture held then.
 puts that down with a style. In a group, `push_clip`, round clips, and the matrix hold as outside. `Filter::Blur` blurs the group, and `Filter::Shadow` puts
 a blurred copy in one color under it. `Surface::blur_behind` blurs what is already drawn inside a box.
 
+Each group has a layer of its own. Groups may be 64 deep in each other, and the layers that are open at a time have 96 Mi pixels together (384 MiB), or
+three times those of the surface where that is more. A group beyond either limit has no layer: what is in it goes where the group would, without its
+opacity, mode, and filters, and one that only takes away, as a mask does, is not drawn. What no one sees, because its box is outside of the clip or its opacity
+is 0, is not drawn either. A layer never shows what an earlier one left in it, and a blur in a group reads nothing beyond the group.
+
 A blur is a Gaussian within 3 of 255, and beyond a deviation of 4 it is made from a smaller picture, so that its cost does not grow with it.
-`shadow` and `inner_shadow` compute the shadow of one box with no picture between. For unequal corners they take the largest radius for all four.
+`shadow` and `inner_shadow` compute the shadow of one box with no picture between. For unequal corners they take the largest radius for all four, and a sigma over 46,340 pixels counts as that.
 
 Inside a group the 5 x 7 letters and the console's letters (sections 8.1 and 8.2) leave their whole cells opaque, and letters with an edge for each of a
 pixel's three parts have one edge for all three.
@@ -1110,12 +1119,17 @@ The glyphs of all fonts are kept in pages of 1024 x 1024 pixels, 16 at most, whi
 is emptied. A glyph larger than 256 pixels is not kept. It is drawn as a path.
 
 Where a font has colors, as one of emoji does, a glyph is drawn in them, and the color of the text is only what the font leaves to it. Such a glyph is drawn
-once for its size and kept as a picture, up to 32 MiB of them.
+once for its size and kept as a picture, up to 32 MiB of them. What it takes is added up before: each fill by the pixels of its box, each group, and each draw. Above
+256 Mi pixels it is drawn at a half of its size, or a half of that, and enlarged. One with a side of more than 512 pixels is drawn anew each time, as far as it
+is seen, where that takes up to 32 Mi pixels, and otherwise kept with a side of 1,024.
+
+A glyph that cannot be made, because it is broken or wants too much, is left out. That is remembered, and the frame has no error of it. A font is known by
+its number, from the one counter `libfont::path::next_id`, so two fonts never have one glyph in common.
 
 ### 26.5 Paths
 
 `fill_path` fills contours of lines and curves, by the nonzero or the even-odd rule, with any fill and any style. A curve is cut into lines that are no farther than 0.04 of
-a pixel from it, and the coverage is the area. A large path is made in tiles of 32 x 32 pixels along its edges, and what is inside is drawn without coverage.
+a pixel from it, and the coverage is the area. A path of more than 65,536 lines is left out. A large path is made in tiles of 32 x 32 pixels along its edges, and what is inside is drawn without coverage.
 
 ## 27. Shaping text (`libshape`)
 
@@ -1138,8 +1152,12 @@ A `Face` is one font of a file: TrueType outlines (`glyf`) or PostScript's (`CFF
 (`fvar`, `avar`, `gvar`, `HVAR`, and `MVAR`). Its colors are those of `COLR` of both versions with `CPAL`, or pictures in `sbix` or `CBDT`. Everything that
 it gives is in the font's own units, where y goes up.
 
-A font may be damaged or made to do harm. What is wrong in one glyph or one rule leaves out that glyph or rule. Work is bounded: how deep rules and parts of
-glyphs may refer to others, how many glyphs a text may grow to, and how many steps one text or one glyph may take. Past a bound the text stays as it is so far.
+A font may be damaged or made to do harm. What is wrong in one glyph or one rule leaves out that glyph or rule. Nothing in a font can be read without a budget, and
+each read and each turn of a loop takes a step from it: 4 million to read a font, and as many for a plan, 1 million for an outline, 4 million for a glyph in
+colors, and up to 7 million for a piece of text. A piece has at most 1,024 bytes and ends at a space, or between two letters where there is none. The system fonts
+that want most take about 11,000 steps for a letter, and a step takes one to three nanoseconds. Past its budget a text stays as it is so far, and a glyph is left out.
+Numbers of a font are of a type whose sums and products stop at its largest. Should a panic come from a font all the same, the feature `std`, which is on by
+itself, catches it: a piece of text is then a box for each of its characters.
 
 ### 27.2 Scripts
 
@@ -1175,30 +1193,54 @@ from right to left has them in the order in which they are read, and a field put
 
 ## 28. A helper that is shut off (`breengel::helper`)
 
-A file that came from somebody else can be read in a second program that has no way to do harm with it. `breengel::helper` starts
+A file that came from somebody else can be read in a second program that can do little harm with it. `breengel::helper::start` starts
 one, and the two talk over one line, a `UnixStream`. The helper gets its end from `line()`, opens what it needs, such as fonts, and calls
-`shut_off()` before it reads the first byte.
+`shut_off()` before it reads the first byte. It inherits that line and nothing else: no other descriptor, no variable, and no argument. What it prints is thrown away.
 
-After `shut_off()` returns `Ok`, and for as long as the process lives:
+`shut_off()` says what it did:
+
+| Answer | What it means | What the helper does |
+| --- | --- | --- |
+| `Ok(())` | everything below is shut, and nothing else of the system is open | goes on |
+| `Err(Open::Drivers)` | the same, but for drivers in the system's kernel, which macOS lets no process give back. macOS never gives a better answer | goes on, if its user accepts that |
+| `Err(Open::Some)` | something was not given back that should have been | ends |
+| `Err(Open::All(e))` | nothing has changed: `EPERM` for a program that is not signed as macOS wants it, and on Breenix `EINVAL` from a kernel that cannot give the filter to threads that run, or `ESRCH` if a thread has a filter of its own. There the process gets no more privileges from a program that it starts | ends |
+
+After `Ok` or `Open::Drivers`, and for as long as the process lives:
 
 - It opens no file, no folder, and no socket. Each try ends with error 24, too many open files, or on Breenix with error 1, not permitted.
-- It starts no other process.
-- What was open stays open: the line, a file, and memory, mapped files among it.
-- On macOS it can still do what needs no descriptor and the sandbox allows: ask for the size of a file of the system, and make or remove an empty folder in its own
-  container, `~/Library/Containers/ID`.
+- It starts no other process. On macOS the sandbox lets it become one of the system's programs, and that one ends before its first line.
+- It finds no service of the system, and the rights to those that it had found are given back. So it opens no address, reads and writes no
+  clipboard, posts no notification, asks no keychain, reads and writes no preferences, sends no Apple event, and does not reach the window server.
+- What was open stays open: the line, a file, and memory, mapped files and shared memory among it. What it had read stays in its memory. It computes, allocates, and starts
+  threads as before.
 
-On macOS two parts of the system do this together. The App Sandbox comes with the signature, and holds from the first instruction: no network, none
-of the user's files, and no service that would reach them for it. `setrlimit` then sets the largest number of open files and of processes to
-zero, which only the superuser raises again. `shut_off()` reads the process's own signature first, and returns `EPERM` with nothing changed if it is
-not in the sandbox or has a right to the network. The program itself does not have to be in the sandbox, and it sees every file as before.
+What a process can still do on macOS after that, if a bad file takes it over:
+
+- **Open drivers of the kernel that the sandbox allows**, which are found without any service: those of keyboards and mice, of surfaces that programs share,
+  of the graphics device, and of power. Some of these act for the whole Mac, such as the state of Caps Lock. This is the way to other programs that stays open.
+- **Ask about the Mac and its user's programs:** the serial number, and where a running program's file is.
+- **Keep the port of the system's guard of tasks**, which is asked who may take hold of another process. Taking hold of one is refused.
+- **Ask for the size of a file**, and make or remove empty folders in its own container, `~/Library/Containers/ID`, with attributes that hold a few words.
+
+So a helper is a good place to read a file, and its answer is still a stranger's: the program checks what comes back over the line.
+
+Three parts of macOS do this together. The App Sandbox comes with the signature, and holds from the first instruction: no network, and none
+of the user's files. `setrlimit` then sets the largest number of open files and of processes to zero, which only the superuser raises again. Last,
+`shut_off()` gives back the process's bootstrap port, by which services are found, and every other right to send to a Mach port that is not its own.
+Two of its ports cannot be given back, neither by the process nor when it is started, and they are what `Open::Drivers` stands for.
+
+Before it changes anything, `shut_off()` asks the kernel whether the process runs in the sandbox, and reads in its signature that it has no other right. A helper that was signed
+without the sandbox, with the value false or a word in its place, or with any right beside it gets `EPERM`. The program itself does not have
+to be in the sandbox, and it sees every file as before. AppKit, Metal, and other frameworks that need a service may end the process after the call, so a helper does without them.
 
 `sandbox_init` once did this in one call. It is deprecated, and its manual page says that a program which is built with the macOS 27 SDK or a later one is
 ended when it makes that call, so BreenGL does not use it.
 
 `breengel-bundle PACKAGE --helper HELPER` builds the package `HELPER`, puts it into `Contents/Helpers/HELPER.app` with the identifier
-`ID.HELPER`, and signs it with the App Sandbox and no other right. `crates/example-helper` is one: it tries the same thirteen things before and
-after `shut_off()`, and `breengel-example --helper` prints what came of them. The first start of a helper on a Mac takes about 0.2 seconds,
-in which the system makes its container, and a later one about 15 ms.
+`ID.HELPER`, and signs it with the App Sandbox and no other right. `crates/example-helper` is one: it tries thirteen things before and
+after `shut_off()`, and `breengel-example --helper` prints what came of them. `crates/system/tests/shut_off.rs` tries more than thirty from inside, each service that the
+sandbox's profile for applications names among them. The first start of a helper on a Mac takes 0.2 to 0.4 seconds, in which the system makes its container, and a later one 40 to 60 ms.
 
 On Breenix `shut_off()` gives the process `PR_SET_NO_NEW_PRIVS` and a seccomp filter, and the threads that run already get both with the one
 that calls. The filter is a list of what is allowed, in `breenix/system/src/confine.rs`, and every other call ends with `EPERM`: reading, writing, and
@@ -1206,6 +1248,7 @@ polling what is open, with descriptors that come over a line among it, memory an
 the end of the process. It sends signals only to itself, and no call tells it whether another process or thread is there: of the clocks
 it has those that are everybody's or its own, and of the locks those without priority inheritance. What comes over the line is the process's to use, a descriptor
 too, so whoever holds the other end must send only what the process may have. Nothing has to be signed, so a helper beside the program is shut off too.
+It also inherits what the program opened without `O_CLOEXEC`, which Rust's library never does.
 `breenix/system/examples/shut_off.rs` tries each call by its number, the allowed ones with what they may not have, and all of them with the
 number of another process, while it lives and once it is gone.
 

@@ -1,8 +1,10 @@
 //! From characters to glyphs in their places.
 
+use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 use core::ops::Range;
 
+use crate::data::Budget;
 use crate::face::Face;
 use crate::layout::{self, class, flag, Features, Item, Joiners, Kinds, Place, Work};
 use crate::unicode::{self, gc, joining, syllabic, Script};
@@ -114,10 +116,30 @@ pub struct Plan {
     /// The font says nothing about where marks go, so they are put on their letters here.
     lifts: bool,
     rows: Option<aat::Plan>,
+    /// How much of each of the font's regions of variation is in the face, for the old table of kerning.
+    shares: Vec<f32>,
 }
 
-/// The longest text that is shaped at once. A longer one is cut at a space.
-const PIECE: usize = 4096;
+/// The longest text that is shaped at once. A longer one is cut at a space, or between two letters where it has none.
+const PIECE: usize = 1024;
+/// The last place up to `cut` where neither a mark nor a letter that is joined by a virama or a joiner comes next.
+fn between_letters(text: &str, from: usize, cut: usize) -> usize {
+    let mut at = cut;
+    while let (Some(last), Some(next)) = (text[..at].chars().next_back(), text[at..].chars().next()) {
+        let joins = |c: char| matches!(c, '\u{200c}' | '\u{200d}');
+        if !(unicode::of(next.into()).is_mark() || joins(next) || joins(last) || unicode::of(last.into()).class() == 9) { return at; }
+        at -= last.len_utf8();
+        if at <= from { break; }
+    }
+    cut
+}
+/// What may be done to make a plan, and to shape one piece of text: so much for the piece and for each of its characters, up
+/// to a limit. When it is spent, the text is drawn without the rules that were not reached. The system fonts that want most
+/// take 11,000 for a character.
+const MAKING: u32 = 4_000_000;
+const SHAPING: u32 = 2_000_000;
+const EACH: u32 = 16_000;
+const MOST: u32 = 7_000_000;
 
 const ON: [&Tag; 6] = [b"rlig", b"rclt", b"calt", b"clig", b"liga", b"mset"];
 const PLACES: [&Tag; 8] = [b"abvm", b"blwm", b"curs", b"dist", b"kern", b"mark", b"mkmk", b"palt"];
@@ -125,10 +147,20 @@ const PLACES: [&Tag; 8] = [b"abvm", b"blwm", b"curs", b"dist", b"kern", b"mark",
 impl Plan {
     /// `language` is a tag of OpenType, as `URD `. What the caller asks for in `features` comes before what is on or off by itself.
     pub fn new(face: &Face, script: Script, language: Option<Tag>, backward: bool, features: &[Feature]) -> Self {
+        crate::guarded(|| Self::made(face, script, language, backward, features)).unwrap_or_else(|| Self::plain(face, script, backward))
+    }
+    /// One that gives each character its glyph, and does nothing else.
+    fn plain(face: &Face, script: Script, backward: bool) -> Self {
+        Self {
+            face: face.clone(), script, backward, engine: Engine::Plain, old: false, forms: Vec::new(), stages: Vec::new(), positions: Vec::new(), ranged: Vec::new(), first: bit::ALL, kern: false, marks: false, lifts: false, rows: None, shares: Vec::new(),
+        }
+    }
+    fn made(face: &Face, script: Script, language: Option<Tag>, backward: bool, features: &[Feature]) -> Self {
         let name = script.name();
         let tags = tags(&name);
-        let gsub = layout::features(face.table(b"GSUB"), &tags, language, face.place());
-        let gpos = layout::features(face.table(b"GPOS"), &tags, language, face.place());
+        let budget = Budget::new(MAKING);
+        let gsub = layout::features(face.table(b"GSUB", &budget), &tags, language, face.place());
+        let gpos = layout::features(face.table(b"GPOS", &budget), &tags, language, face.place());
         let chosen = gsub.script;
         let fallback = chosen.is_none_or(|t| t == *b"DFLT" || t == *b"dflt" || t == *b"latn");
         let engine = match &name {
@@ -149,18 +181,17 @@ impl Plan {
             },
         };
         let old = matches!(engine, Engine::Indic(_)) && chosen.is_some_and(|t| t[3] != b'2' && t[3] != b'3');
-        let mut made = Self {
-            face: face.clone(), script, backward, engine, old, forms: Vec::new(), stages: Vec::new(), positions: Vec::new(), ranged: Vec::new(), first: bit::ALL, kern: true, marks: false, lifts: false, rows: None,
-        };
+        let mut made = Self { engine, old, kern: true, ..Self::plain(face, script, backward) };
         made.stage_all(&gsub, &gpos, features);
         // A font with Apple's tables was made for them: where it has rules of OpenType too, they say less. Places are from
         // `kerx`, or else from the rules.
         if face.has(b"morx") {
-            made.rows = Some(aat::Plan::new(face, features));
+            made.rows = Some(aat::Plan::new(face, &budget, features));
             made.engine = Engine::Plain;
             if face.has(b"kerx") { made.positions.clear(); }
             made.stages.clear();
         }
+        if made.kern && made.rows.is_none() { made.shares = aat::shares(face, &budget); }
         made.lifts = !made.marks && matches!(&name, b"Latn" | b"Grek" | b"Cyrl" | b"Armn" | b"Geor" | b"Hebr" | b"Zyyy") && !(made.rows.is_some() && (face.has(b"kerx") || name == *b"Hebr"));
         made
     }
@@ -205,13 +236,11 @@ impl Plan {
         }
         let have = |list: &Features, tag: &Tag| -> Vec<u16> { list.all.iter().filter(|f| f.0 == *tag).flat_map(|f| f.1.iter().copied()).collect() };
         let collect = |list: &Features, tags: &[(&Tag, u32)], with_own: bool, required: bool| {
-            let mut all: Vec<(u16, u32, u16)> = Vec::new();
+            let mut all: BTreeMap<u16, (u32, u16)> = BTreeMap::new();
             let mut add = |lookups: &[u16], mask: u32, choice: u16| {
-                for &l in lookups {
-                    match all.iter_mut().find(|a| a.0 == l) {
-                        Some(a) => { a.1 |= mask; a.2 = a.2.max(choice); }
-                        None => all.push((l, mask, choice)),
-                    }
+                for &l in lookups { // each was read
+                    let a = all.entry(l).or_insert((0, choice));
+                    *a = (a.0 | mask, a.1.max(choice));
                 }
             };
             if required { add(&list.required, bit::ALL, 1); }
@@ -222,8 +251,7 @@ impl Plan {
             if with_own {
                 for (tag, mask, choice) in &own { add(&have(list, tag), *mask, *choice); }
             }
-            all.sort_unstable();
-            all
+            all.into_iter().map(|(l, (mask, choice))| (l, mask, choice)).collect::<Vec<(u16, u32, u16)>>()
         };
 
         const A: u32 = bit::ALL;
@@ -306,20 +334,21 @@ impl Plan {
         self.forms.iter().any(|f| f.0 == mask)
     }
     /// Would the feature make one glyph of these?
-    pub(crate) fn would(&self, mask: u32, glyphs: &[u16]) -> bool {
+    pub(crate) fn would(&self, budget: &Budget, mask: u32, glyphs: &[u16]) -> bool {
         let Some((_, lookups)) = self.forms.iter().find(|f| f.0 == mask) else { return false };
         let mut items: Vec<Item> = glyphs.iter().map(|&glyph| Item { glyph, mask: bit::ALL, ..Item::default() }).collect();
-        for it in &mut items { self.kinds().settle(it, class::BASE); }
+        let kinds = self.kinds(budget);
+        for it in &mut items { kinds.settle(it, class::BASE); }
         let mut places = Vec::new();
-        lookups.iter().any(|&l| {
+        budget.each(lookups).any(|&l| {
             let mut now = items.clone();
-            let mut work = Work::new(self.face.table(b"GSUB"), &self.face.file.gsub, self.kinds(), &mut now, &mut places, false, self.face.place(), false);
+            let mut work = Work::new(self.face.table(b"GSUB", budget), &self.face.file.gsub, kinds, &mut now, &mut places, false, self.face.place(), false);
             work.over(l, bit::ALL);
             now.len() < items.len()
         })
     }
-    fn kinds(&self) -> Kinds<'_> {
-        Kinds::read(self.face.table(b"GDEF"))
+    fn kinds<'a>(&'a self, budget: &'a Budget) -> Kinds<'a> {
+        Kinds::read(self.face.table(b"GDEF", budget))
     }
 
     /// Shape `text`, and add its glyphs to `out` in the order in which they are drawn, from the left.
@@ -331,9 +360,15 @@ impl Plan {
             if to - from > PIECE {
                 let mut cut = from + PIECE;
                 while !text.is_char_boundary(cut) { cut -= 1; }
-                to = text[from..cut].rfind(' ').map_or(cut, |i| from + i + 1);
+                to = text[from..cut].rfind(' ').map_or_else(|| between_letters(text, from + PIECE / 2, cut), |i| from + i + 1);
             }
-            self.piece(text, from..to, out);
+            let done = out.len();
+            if crate::guarded(|| self.piece(text, from..to, out)).is_none() {
+                // The box that stands for a missing glyph, for each character.
+                out.truncate(done);
+                let advance = self.face.units() / 2.0;
+                out.extend(text[from..to].char_indices().map(|(i, _)| Glyph { id: 0, cluster: (from + i) as u32, advance, x: 0.0, y: 0.0 }));
+            }
             from = to;
         }
         if self.backward { out[first..].reverse(); }
@@ -342,21 +377,22 @@ impl Plan {
     fn piece(&self, text: &str, range: Range<usize>, out: &mut Vec<Glyph>) {
         let mut items = self.characters(text, range.clone());
         if items.is_empty() { return; }
+        let budget = &Budget::new((SHAPING + EACH * items.len() as u32).min(MOST));
         for (r, bit, set) in &self.ranged {
             for it in items.iter_mut().filter(|it| r.contains(&(it.cluster as usize))) { if *set { it.mask |= bit } else { it.mask &= !bit } }
         }
-        let kinds = self.kinds();
+        let kinds = self.kinds(budget);
         for it in &mut items { kinds.settle(it, guess(it.c)); }
         let word = text[..range.start].chars().next_back().is_none_or(|c| !c.is_alphanumeric());
         self.prepare(&mut items);
 
         let mut places = Vec::new();
         let mut ligatures = 0;
-        if let Some(rows) = &self.rows { rows.substitute(&self.face, &kinds, &mut items, self.backward); }
+        if let Some(rows) = &self.rows { rows.substitute(&self.face, budget, &kinds, &mut items, self.backward); }
         for stage in &self.stages {
             if !stage.lookups.is_empty() {
                 if matches!(stage.then, Then::Reph | Then::Pref) { for it in &mut items { it.flags &= !flag::SUBSTITUTED; } }
-                let mut work = Work::new(self.face.table(b"GSUB"), &self.face.file.gsub, kinds, &mut items, &mut places, false, self.face.place(), self.backward);
+                let mut work = Work::new(self.face.table(b"GSUB", budget), &self.face.file.gsub, kinds, &mut items, &mut places, false, self.face.place(), self.backward);
                 (work.by_syllable, work.joiners, work.ligatures) = (stage.by_syllable, stage.joiners, ligatures);
                 for &(l, mask, choice) in &stage.lookups {
                     work.choice = choice;
@@ -364,10 +400,14 @@ impl Plan {
                 }
                 ligatures = work.ligatures;
             }
-            if stage.then != Then::Nothing { self.between(&mut items, stage.then, word); }
+            if stage.then != Then::Nothing { self.between(&mut items, budget, stage.then, word); }
         }
 
-        places.extend(items.iter().map(|it| Place { advance: if it.flags & flag::HIDDEN != 0 { 0.0 } else { self.space(it).unwrap_or_else(|| self.face.advance(it.glyph)) }, ..Place::default() }));
+        // What a variation makes of a glyph's width may be much work, and a glyph is there more than once.
+        let mut known: BTreeMap<u16, f32> = BTreeMap::new();
+        let plain = self.face.place().is_empty();
+        let mut advance = |glyph: u16| if plain { self.face.advance(glyph) } else { *known.entry(glyph).or_insert_with(|| self.face.pen(glyph, budget)) };
+        places.extend(items.iter().map(|it| Place { advance: if it.flags & flag::HIDDEN != 0 { 0.0 } else { self.space(it).unwrap_or_else(|| advance(it.glyph)) }, ..Place::default() }));
         // A mark takes no room of its own, but for the scripts whose fonts give some a width on purpose.
         let keep = matches!(self.engine, Engine::Indic(_) | Engine::Khmer) || self.rows.is_some();
         if !keep {
@@ -379,32 +419,37 @@ impl Plan {
             }
         }
         if !self.positions.is_empty() {
-            let mut work = Work::new(self.face.table(b"GPOS"), &self.face.file.gpos, kinds, &mut items, &mut places, true, self.face.place(), self.backward);
+            let mut work = Work::new(self.face.table(b"GPOS", budget), &self.face.file.gpos, kinds, &mut items, &mut places, true, self.face.place(), self.backward);
             for &(l, mask, _) in &self.positions { work.over(l, mask); }
         }
         if let Some(rows) = self.rows.as_ref().filter(|_| self.positions.is_empty()) {
-            rows.position(&self.face, &items, &mut places, self.backward);
+            rows.position(&self.face, budget, &items, &mut places, self.backward);
         } else if self.kern {
-            aat::kern(&self.face, &items, &mut places, self.backward);
+            aat::kern(&self.face, budget, &self.shares, &items, &mut places, self.backward);
         }
         layout::resolve(&mut places, self.backward);
-        if self.lifts { self.lift(&items, &mut places); }
+        if self.lifts { self.lift(budget, &items, &mut places); }
         out.extend(items.iter().zip(&places).filter(|(it, _)| it.flags & flag::HIDDEN == 0).map(|(it, p)| Glyph { id: it.glyph, cluster: it.cluster, advance: p.advance, x: p.x, y: p.y }));
     }
 
     /// Put each mark in the middle above its letter or below it, clear of it and of the marks before.
-    fn lift(&self, items: &[Item], places: &mut [Place]) {
+    fn lift(&self, budget: &Budget, items: &[Item], places: &mut [Place]) {
         let gap = self.face.units() * 0.0923;
-        let mut on: Option<(usize, [f32; 4])> = None;
+        // The letter, the room that it and its marks take, and how far the pen has come since.
+        let (mut on, mut room, mut pen) = (None::<usize>, None::<[f32; 4]>, 0.0f32);
         for i in 0..items.len() {
             let it = &items[i];
+            let before = pen;
+            pen += places[i].advance;
             if it.flags & flag::HIDDEN != 0 { continue; }
             if it.class != class::MARK && !unicode::of(it.c).is_mark() {
-                on = self.face.bounds(it.glyph).map(|b| (i, b));
+                (on, room, pen) = (Some(i), None, if self.backward { 0.0 } else { places[i].advance });
                 continue;
             }
-            let (Some((base, room)), Some(own)) = (&mut on, self.face.bounds(it.glyph)) else { continue };
-            let between: f32 = if self.backward { places[*base + 1..=i].iter().map(|p| p.advance).sum() } else { -places[*base..i].iter().map(|p| p.advance).sum::<f32>() };
+            let Some(base) = on else { continue };
+            if room.is_none() { room = self.face.bounds_by(items[base].glyph, budget); }
+            let (Some(room), Some(own)) = (&mut room, self.face.bounds_by(it.glyph, budget)) else { continue };
+            let between = if self.backward { pen } else { -before };
             let p = &mut places[i];
             p.x = between + (room[0] + room[2] - own[0] - own[2]) / 2.0;
             match unicode::of(it.c).class() {
@@ -634,10 +679,11 @@ impl Plan {
         if !out.is_empty() { *items = out; }
     }
 
-    fn between(&self, items: &mut [Item], then: Then, word: bool) {
+    fn between(&self, items: &mut [Item], budget: &Budget, then: Then, word: bool) {
         let engine = self.engine;
-        each(items, |part, before| match (engine, then) {
-            (Engine::Indic(s), Then::Initial) => if indic_part(part) { indic::before(part, self, &s) },
+        // No syllable takes more than the square of its length, and a font may have made one long.
+        each(items, |part, before| if budget.spend(part.len() + part.len() * part.len() / 16).is_some() { match (engine, then) {
+            (Engine::Indic(s), Then::Initial) => if indic_part(part) { indic::before(part, self, budget, &s) },
             (Engine::Indic(s), Then::Final) => if indic_part(part) { indic::after(part, self, &s, before.map_or(word, |b| !unicode::letter(b))) },
             (Engine::Khmer, _) => if part[0].category != clusters::khmer::OTHER { clusters::khmer_reorder(part) },
             (Engine::Myanmar, _) => if part[0].category != clusters::myanmar::OTHER { clusters::myanmar_reorder(part) },
@@ -645,7 +691,7 @@ impl Plan {
             (_, Then::Pref) => clusters::note(part, self, bit::PREF),
             (_, Then::Reorder) => clusters::reorder(part),
             _ => {}
-        });
+        } });
     }
 }
 fn indic_part(part: &[Item]) -> bool {

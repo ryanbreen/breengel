@@ -5,6 +5,10 @@ edition = "2021"
 license = "MIT OR Apache-2.0"
 description = "What BreenGL asks of a system, for macOS: its graphics device, windows, events, clock, clipboard, drags, folders, and fonts"
 
+[features]
+# Keeps what goes to the device, for a test that computes it again.
+watch = []
+
 [dependencies]
 breengel-stream = { path = "../stream" }
 
@@ -18,4 +22,8 @@ libbui = { path = "../libbui" }
 
 [[test]]
 name = "appkit"
+harness = false
+
+[[test]]
+name = "shut_off"
 harness = false

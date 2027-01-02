@@ -178,6 +178,18 @@ fn layers() -> Held<'static, Layers> {
 /// At most so many are kept, and so many pixels of four bytes in all.
 const SPARE: usize = 12;
 const SPARE_PIXELS: usize = 80 << 20;
+/// Groups may be as deep as this in each other, and the layers of those that are open at the same time have so many pixels of
+/// four bytes together, or three times those of the surface where that is more. A group beyond either has no layer of its own: what
+/// is in it is drawn where the group would be put down, without the group's opacity, blend mode, and filters.
+pub const GROUP_DEPTH: u32 = 64;
+pub const GROUP_PIXELS: usize = 96 << 20;
+/// The sides of a layer are in steps, so that it serves more than one group.
+fn rounded(side: usize) -> usize {
+    side.next_multiple_of(64).min(MAX_DIMENSION)
+}
+fn layer_pixels(width: usize, height: usize) -> usize {
+    rounded(width) * rounded(height)
+}
 /// One that no batch used for so long is let go of.
 const REST: u64 = 120;
 /// A batch is over.
@@ -247,6 +259,11 @@ pub struct Surface {
     matrix: Matrix,
     /// A group: coverage leaves its alpha right.
     group: bool,
+    /// What may be read: all of it, and of a layer the part that it was lent for. Beyond that is what an earlier group left.
+    held: Box64,
+    /// How many groups this one is in, and the pixels that layers of groups in it may still have.
+    depth: u32,
+    room: usize,
     dirty: Option<Box64>,
     owner: u64,
     owns_handle: bool,
@@ -310,7 +327,7 @@ impl Surface {
         let device_format = if format.is_bgr { abi::format::B8G8R8A8 } else { abi::format::R8G8B8A8 };
         let target = gpu::target_create(device_format, width as u32, height as u32).map_err(SurfaceError::Device)?;
         let whole = Box64 { x0: 0, y0: 0, x1: width as i64, y1: height as i64 };
-        Ok(Surface { target, width, height, format, clip: whole, clips: Vec::new(), rounds: Vec::new(), matrices: Vec::new(), matrix: Matrix::IDENTITY, group: false, dirty: None, owner: device::pid(), owns_handle: true, error: None, render: None, ui_scale, batching: false })
+        Ok(Surface { target, width, height, format, clip: whole, clips: Vec::new(), rounds: Vec::new(), matrices: Vec::new(), matrix: Matrix::IDENTITY, group: false, held: whole, depth: 0, room: GROUP_PIXELS.max(3 * layer_pixels(width, height)), dirty: None, owner: device::pid(), owns_handle: true, error: None, render: None, ui_scale, batching: false })
     }
 
     /// A non-owning view of a target returned by window CREATE/RESIZE. The window
@@ -319,8 +336,9 @@ impl Surface {
     pub fn from_window_target(target: u64, width: usize, height: usize) -> Result<Self, SurfaceError> {
         Self::validate_layout(width,height,width.checked_mul(4).ok_or(SurfaceError::SizeOverflow)?,Format::BGRX)?;
         if target==0 { return Err(SurfaceError::Device(-abi::errno::EINVAL)); }
-        Ok(Self { target,width,height,format:Format::BGRX,
-            clip:Box64 {x0:0,y0:0,x1:width as i64,y1:height as i64},clips:Vec::new(),rounds:Vec::new(),matrices:Vec::new(),matrix:Matrix::IDENTITY,group:false,dirty:None,
+        let whole = Box64 { x0: 0, y0: 0, x1: width as i64, y1: height as i64 };
+        Ok(Self { target,width,height,format:Format::BGRX, held: whole, depth: 0, room: GROUP_PIXELS.max(3 * layer_pixels(width, height)),
+            clip:whole,clips:Vec::new(),rounds:Vec::new(),matrices:Vec::new(),matrix:Matrix::IDENTITY,group:false,dirty:None,
             owner:device::pid(),owns_handle:false,error:None,render:None,ui_scale:Self::display_scale()?,batching:false })
 
     }
@@ -382,7 +400,7 @@ impl Surface {
     /// at a time.
     pub fn push_round_clip(&mut self, area: Area, corners: Corners) {
         self.clips.push((self.clip, self.rounds.len()));
-        let (Some(inverse), true) = (self.matrix.inverse(), area.w > 0.0 && area.h > 0.0) else {
+        let (Some(inverse), true) = (self.matrix.inverse(), area.w > 0.0 && area.h > 0.0 && [area.x, area.y, area.w, area.h].iter().all(|v| v.is_finite())) else {
             self.clip = Box64::EMPTY;
             return;
         };
@@ -425,11 +443,16 @@ impl Surface {
 
     // ---- groups: `paint` has them ------------------------------------------------------
 
-    /// A surface for a group with at least so many pixels each way.
-    pub(crate) fn layer(&self, width: i64, height: i64) -> Result<Surface, i64> {
+    /// A surface for a group with at least so many pixels each way, or `None` where groups have no more room. What is in it
+    /// beyond the part that `start` is told of is what an earlier one left.
+    pub(crate) fn layer(&mut self, width: i64, height: i64) -> Result<Option<Surface>, i64> {
         let (width, height) = (width.max(1) as usize, height.max(1) as usize);
-        // One that is not much larger than it has to be.
-        let fits = |s: &Surface| s.width >= width && s.height >= height && s.width * s.height <= 2 * width * height + 65_536;
+        if self.depth >= GROUP_DEPTH || width > MAX_DIMENSION || height > MAX_DIMENSION { return Ok(None); }
+        let need = layer_pixels(width, height);
+        if need > self.room { return Ok(None); }
+        // One that is not much larger than it has to be, and leaves room for a second where there is some.
+        let most = (2 * width * height + 65_536).min((self.room - need).max(need));
+        let fits = |s: &Surface| s.width >= width && s.height >= height && s.width * s.height <= most;
         let found = {
             let mut pool = layers();
             if pool.losses != device::losses() { *pool = Layers { losses: device::losses(), ..Layers::new() }; }
@@ -438,23 +461,30 @@ impl Surface {
         };
         let mut layer = match found {
             Some(layer) => layer,
-            None => {
-                let round = |v: usize| v.next_multiple_of(64).min(MAX_DIMENSION);
-                Self::storage(round(width), round(height), Format::BGRA_PREMULTIPLIED).map_err(|e| match e {
-                    SurfaceError::Device(e) => e,
-                    _ => -abi::errno::EINVAL,
-                })?
-            }
+            None => Self::storage(rounded(width), rounded(height), Format::BGRA_PREMULTIPLIED).map_err(|e| match e {
+                SurfaceError::Device(e) => e,
+                _ => -abi::errno::EINVAL,
+            })?,
         };
         layer.group = true;
         layer.ui_scale = self.ui_scale;
         // It sends its draws together where this one does.
         layer.batching = self.batching;
-        Ok(layer)
+        self.room -= layer.width * layer.height;
+        (layer.depth, layer.room) = (self.depth + 1, self.room);
+        Ok(Some(layer))
+    }
+    /// Whether a group in this one may have a layer with so many pixels each way, and a second one in that.
+    pub(crate) fn has_room(&self, width: i64, height: i64) -> bool {
+        self.depth + 2 <= GROUP_DEPTH && 2 * layer_pixels(width.max(1) as usize, height.max(1) as usize) <= self.room
+    }
+    /// What of this surface is known: of a layer only the part that it was lent for.
+    pub(crate) fn held(&self) -> Box64 {
+        self.held
     }
     /// Begin to draw in a layer, inside `held`.
     pub(crate) fn start(&mut self, matrix: Matrix, held: Box64) {
-        (self.matrix, self.clip) = (matrix, held);
+        (self.matrix, self.clip, self.held) = (matrix, held, held);
         self.matrices.clear();
         self.clips.clear();
         self.rounds.clear();
@@ -486,6 +516,7 @@ impl Surface {
             layer.batching = false;
             self.fail_with(error);
         }
+        self.room += layer.width * layer.height;
         layer.dirty = None;
         if layer.error.is_some() || !layer.owned_here() { return; }
         let mut pool = layers();
@@ -499,6 +530,13 @@ impl Surface {
     }
     pub(crate) fn fail_with(&mut self, error: Option<i64>) {
         self.error = self.error.or(error);
+    }
+
+    /// Forget what failed since the error was `before`, but for the loss of the device. Returns whether anything failed.
+    pub(crate) fn forgive(&mut self, before: Option<i64>) -> bool {
+        let failed = before.is_none() && self.error.is_some();
+        if failed && !self.error.is_some_and(device::lost) { self.error = None; }
+        failed
     }
 
     /// One `PAINT` in the boxes `rects`, which are clipped and apart.

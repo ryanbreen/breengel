@@ -11,6 +11,7 @@ pub mod desktop;
 pub mod drag;
 pub mod folders;
 pub mod fonts;
+mod helper;
 pub mod local_time;
 pub mod window;
 mod shared {
@@ -18,6 +19,7 @@ mod shared {
     pub mod font_file;
     pub mod memory;
     pub mod more;
+    pub mod open;
     pub mod slot;
     pub mod tree_page;
 }
@@ -28,6 +30,8 @@ pub use shared::{counting, memory, slot, tree_page};
 /// The running process.
 pub mod process {
     pub use crate::confine::shut_off;
+    pub use crate::helper::{start, Child};
+    pub use crate::shared::open::Open;
     pub use libbreenix::process::*;
 
     /// On another system, where tests of Breenix's run, a call of its kernel would end the test.

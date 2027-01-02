@@ -7,6 +7,7 @@
 
 use alloc::vec::Vec;
 
+use crate::data::{span, Budget};
 use crate::layout::{flag, Item};
 use crate::shape::{bit, Plan};
 use crate::unicode::{self, gc, positional as p, syllabic as s};
@@ -204,7 +205,7 @@ pub(crate) fn syllable(items: &[Item], from: usize) -> (usize, bool) {
 }
 
 /// Put a syllable in the order in which its basic forms are made, and say which forms each part may take.
-pub(crate) fn before(items: &mut [Item], plan: &Plan, script: &Script) {
+pub(crate) fn before(items: &mut [Item], plan: &Plan, budget: &Budget, script: &Script) {
     let n = items.len();
     let old = plan.old;
     // Which forms the font has for each consonant: it is asked with a halant, as the specification says.
@@ -213,7 +214,7 @@ pub(crate) fn before(items: &mut [Item], plan: &Plan, script: &Script) {
         it.order = order::BASE;
         if let (Some(h), CONSONANT | RA) = (halant, it.category) {
             let (pair, older) = ([h, it.glyph], [it.glyph, h]);
-            let has = |b: u32| plan.would(b, &pair) || old && plan.would(b, &older);
+            let has = |b: u32| plan.would(budget, b, &pair) || old && plan.would(budget, b, &older);
             // A Ra that may go before its base counts as one after it until it has gone.
             it.order = if has(bit::BLWF) { order::BELOW } else if has(bit::PSTF) || has(bit::PREF) { order::POST } else { order::BASE };
         }
@@ -224,7 +225,7 @@ pub(crate) fn before(items: &mut [Item], plan: &Plan, script: &Script) {
     if items[0].category == REPHA {
         (reph, first) = (true, 1);
     } else if n > 2 && items[0].category == RA && items[1].category == HALANT && !joiner(&items[2]) && items[2..].iter().any(|it| matches!(it.category, CONSONANT | RA | VOWEL | PLACEHOLDER))
-        && plan.would(bit::RPHF, &[items[0].glyph, items[1].glyph]) {
+        && plan.would(budget, bit::RPHF, &[items[0].glyph, items[1].glyph]) {
         (reph, first) = (true, 2);
     }
 
@@ -251,7 +252,7 @@ pub(crate) fn before(items: &mut [Item], plan: &Plan, script: &Script) {
         base = (first..n).find(|&i| consonant(&items[i])).unwrap_or(first.min(n - 1));
     }
 
-    for it in items[first..base].iter_mut() {
+    for it in span(items, first, base) {
         if it.order != order::BEFORE_HALF { it.order = order::HALF; }
     }
     items[base].order = order::BASE;
@@ -325,7 +326,7 @@ pub(crate) fn before(items: &mut [Item], plan: &Plan, script: &Script) {
     // One halant with a Ra after the base may become the form that goes before it.
     if plan.has(bit::PREF) {
         for i in base + 1..n.saturating_sub(1) {
-            if plan.would(bit::PREF, &[items[i].glyph, items[i + 1].glyph]) {
+            if plan.would(budget, bit::PREF, &[items[i].glyph, items[i + 1].glyph]) {
                 items[i].mask |= bit::PREF;
                 items[i + 1].mask |= bit::PREF;
                 break;
@@ -405,7 +406,7 @@ pub(crate) fn after(items: &mut [Item], plan: &Plan, script: &Script, word_begin
             let mut i = n - 1;
             while i > 0 && items[i].order == order::MODIFIER { i -= 1; }
             // A reph after a vowel sign with a halant goes before that halant.
-            if halant(&items[i]) && items[base + 1..i].iter().any(|it| it.category == MATRA) { i -= 1; }
+            if halant(&items[i]) && span(items, base + 1, i).iter().any(|it| it.category == MATRA) { i -= 1; }
             i
         };
         items[..=to].rotate_left(1);
