@@ -803,6 +803,9 @@ pub(super) fn application() -> Id {
 /// Command Q reaches the program as a key first; the menu's item, the Dock, and the end of the session
 /// come here.
 extern "C" fn should_terminate(_: Id, _: Sel, _: Id) -> usize {
+    // A key that `pass_on` gave the menus may have led here, and AppKit takes events from inside of that key
+    // until the program has answered. Those are keys that the program has not heard.
+    PASSED_ON.set(false);
     match ask_to_end() {
         Answer::No => 0,
         Answer::Now => 1,

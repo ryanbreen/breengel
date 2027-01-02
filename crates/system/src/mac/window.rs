@@ -691,7 +691,14 @@ pub(super) enum Answer {
 }
 /// Tell AppKit what came of the request to end, if it waits for that.
 fn decide(end: bool) {
-    let before = with_app(|app| core::mem::replace(&mut app.ending, Ending::No));
+    let before = with_app(|app| {
+        let before = core::mem::replace(&mut app.ending, Ending::No);
+        // A key that came while the request was open, such as a second Command Q, was part of it.
+        if before != Ending::No {
+            app.passed_on = None;
+        }
+        before
+    });
     if before == Some(Ending::Waits) {
         pool(|| msg![view::application(), "replyToApplicationShouldTerminate:", end]);
     }

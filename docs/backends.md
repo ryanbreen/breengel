@@ -67,6 +67,9 @@ with a number derived from the key's, and the app runner takes it once. An app o
   that changes to QWERTY for Command. One with Control goes by the control character that the layout gives it.
 - A key with Command for which the event's handler returns `NoChange` goes on to the menu bar, where a service or the user's own
   shortcut may have it. The items of the Edit menu stay still then, because the program has heard the key.
+- While a request to end waits for its answer, keys with Command go to the program as at any time, so that the Edit menu's keys work in
+  its dialog. What it returns `NoChange` for meanwhile does not go on to the menus once the request is settled: a second Command Q
+  does not ask again after the user chose to stay.
 - A held key repeats. Where a user would rather have the list of accents, `defaults write ID ApplePressAndHoldEnabled -bool true` with
   the program's identifier gives that.
 

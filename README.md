@@ -24,7 +24,7 @@ open "target/apps/BreenGL Example.app"
 ```
 
 `breengel-bundle` makes a Mac application of any program in the workspace, with a signature that only your own Mac trusts. It replaces
-only an application that it made itself, with the same identifier, and only once the new one is finished.
+an application only if that has its mark and the same identifier, and only once the new one is finished.
 
 ## Write a program
 

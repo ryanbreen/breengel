@@ -14,7 +14,7 @@ code is safe, and nothing here has been proved or checked by a tool.
 | `mac/objc.rs`, `pool` | a pool of objects on the current stack | no pool stays open while the thread changes stacks. `turns` says so at its top |
 | `mac/gpu.rs` | memory that the device shares | it is written only under the device's lock, and never while a submission that reads it is under way. `upload` takes new memory where that could be |
 | `mac/turns.rs` | a second stack for the main thread, and 24 lines of assembly that change over | the calling convention of ARM64 on Apple's systems: x19 to x30, d8 to d15, and the stack pointer are what a call must keep. AppKit asks which thread it is on, and never which stack |
-| `mac/runloop.rs`, `mac/view.rs`, `mac/desktop.rs`, `mac/fonts.rs`, `mac/local_time.rs`, `mac/ui_clock.rs`, `mac/image.rs` | functions of Apple's frameworks and of the C library | their types and who owns what they return, by Apple's reference pages |
+| `mac/runloop.rs`, `mac/view.rs`, `mac/desktop.rs`, `mac/fonts.rs`, `mac/local_time.rs`, `mac/ui_clock.rs`, `mac/image.rs`, `mac/folders.rs` | functions of Apple's frameworks and of the C library | their types and who owns what they return, by Apple's reference pages |
 | `basic.rs` | descriptors, and `poll` | the caller gives up a descriptor that it turns into an `OwnedFd` |
 | `shared/slot.rs` | one value for each process, which a fork replaces | one holder at a time, and only one thread comes through a fork |
 | `shared/tree_page.rs` | a page that another process reads while it is written | the two sides use atomics, and a reader tries again when the sequence changed |

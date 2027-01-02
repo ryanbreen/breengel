@@ -26,6 +26,9 @@ dependencies = [
 [[package]]
 name = "breengel-bundle"
 version = "0.1.0"
+dependencies = [
+ "breengel-system",
+]
 
 [[package]]
 name = "breengel-example"

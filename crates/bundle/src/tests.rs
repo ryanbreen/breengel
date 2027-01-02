@@ -1,5 +1,8 @@
 use super::*;
 
+/// How the mark of `org.example.tool` is written.
+const MARKED: &str = concat!("<string>org.example.tool ", env!("CARGO_PKG_VERSION"));
+
 /// A folder for one test, with a program, a font, and a good icon in it.
 struct Place(PathBuf);
 impl Place {
@@ -21,6 +24,7 @@ impl Place {
         Wanted::from(arguments.iter().chain(more).map(|s| s.to_string())).unwrap()
     }
     fn make(&self, wanted: &Wanted) -> Result<()> {
+        wanted.begin()?;
         wanted.make(&self.0.join("program"), &self.0.join("fonts"), &|_, _| Ok(()))
     }
     /// Every file below the folder of applications, with what is in it.
@@ -81,6 +85,54 @@ fn its_own_application_is_replaced_whole() {
     assert_eq!(files[4].1, "newer");
 }
 
+/// A disk that cannot exchange two names.
+fn cannot(_: &Path, _: &Path) -> io::Result<()> {
+    Err(io::ErrorKind::Unsupported.into())
+}
+
+#[test]
+fn the_two_change_places_in_one_step() {
+    let place = Place::new("swap");
+    let mut wanted = place.wanted(&[]);
+    place.make(&wanted).unwrap();
+    fs::write(place.0.join("program"), "newer").unwrap();
+    // At the exchange each of the two is whole under its name, and right after it too.
+    wanted.exchange = |new, app| {
+        let program = |at: &Path| fs::read_to_string(at.join("Contents/MacOS/tool")).unwrap();
+        assert_eq!((program(new), program(app)), ("newer".into(), "new".into()));
+        folders::exchange(new, app)?;
+        assert_eq!((program(new), program(app)), ("new".into(), "newer".into()));
+        Ok(())
+    };
+    place.make(&wanted).unwrap();
+    assert_eq!(fs::read_to_string(wanted.app().join("Contents/MacOS/tool")).unwrap(), "newer");
+    assert_eq!(place.files().iter().filter(|(name, _)| !name.contains('/')).count(), 1);
+}
+
+#[test]
+fn a_run_that_was_cut_off_is_made_good_by_the_next() {
+    let place = Place::new("cut");
+    let mut wanted = place.wanted(&[]);
+    wanted.exchange = cannot;
+    place.make(&wanted).unwrap();
+    fs::write(place.0.join("program"), "newer").unwrap();
+    place.make(&wanted).unwrap();
+    let whole = place.files();
+    assert_eq!(whole.iter().filter(|(_, text)| text == "newer").count(), 1);
+    // Cut off between its two steps: the old one is set aside, and nothing is in its place.
+    let work = place.0.join("apps/.The Tool.app.17");
+    fs::create_dir(&work).unwrap();
+    fs::rename(wanted.app(), work.join("old")).unwrap();
+    // One that was set aside under another identifier is not put there.
+    assert!(place.wanted(&["--id", "org.example.other"]).begin().is_ok());
+    assert!(!wanted.app().exists());
+    // The next run fails, and the old one is there again all the same.
+    fs::remove_file(place.0.join("program")).unwrap();
+    assert!(place.make(&wanted).is_err());
+    fs::remove_dir(&work).unwrap();
+    assert_eq!(place.files(), whole);
+}
+
 #[test]
 fn what_it_did_not_make_stays() {
     let place = Place::new("foreign");
@@ -93,16 +145,20 @@ fn what_it_did_not_make_stays() {
         assert!(wanted.check(&app).is_err(), "{what}");
         assert_eq!(place.files(), before, "{what}");
     };
-    // Another program's, with the same identifier; then one of this command with another identifier.
+    // Another program's, with the same identifier; then some of this command with another identifier.
     fs::create_dir_all(app.join("Contents")).unwrap();
     refused("a folder");
     fs::write(app.join("Contents/Info.plist"), plist("tool", "x", "org.example.tool", false, false).replace(MARK, "Other")).unwrap();
     refused("no mark");
     fs::write(app.join("Contents/Info.plist"), plist("tool", "x", "org.example.other", false, false)).unwrap();
     refused("another identifier");
+    fs::write(app.join("Contents/Info.plist"), plist("tool", "x", "org.example.tool", false, false).replace(MARKED, "<string>org.example.other 0.1.0")).unwrap();
+    refused("a mark for another identifier");
     // A name cannot bring the mark with it.
-    let name = format!("</string>\n\t<key>{MARK}</key>\n\t<string>1</string>\n");
-    fs::write(app.join("Contents/Info.plist"), plist("tool", &name, "org.example.tool", false, false).replace(&format!("<key>{MARK}</key>\n\t<string>1"), "")).unwrap();
+    let name = format!("</string>\n\t<key>{MARK}</key>\n\t{MARKED}</string>\n");
+    let text = plist("tool", &name, "org.example.tool", false, false);
+    let (rest, _) = text.rsplit_once(&format!("\t<key>{MARK}")).unwrap();
+    fs::write(app.join("Contents/Info.plist"), rest).unwrap();
     refused("a mark in a name");
     fs::remove_dir_all(&app).unwrap();
     fs::write(&app, "a file").unwrap();
@@ -147,12 +203,26 @@ fn whatever_fails_the_old_one_stays() {
 #[test]
 fn what_comes_there_meanwhile_stays() {
     let place = Place::new("meanwhile");
-    let wanted = place.wanted(&[]);
+    let mut wanted = place.wanted(&[]);
     let app = wanted.app();
     let came = wanted.make(&place.0.join("program"), &place.0.join("fonts"), &|_, _| {
         fs::create_dir(&app)?;
         Ok(fs::write(app.join("theirs"), "theirs")?)
     });
     assert!(came.is_err());
-    assert_eq!(place.files(), [("The Tool.app".into(), "folder".into()), ("The Tool.app/theirs".to_string(), "theirs".to_string())]);
+    let theirs = [("The Tool.app".into(), "folder".into()), ("The Tool.app/theirs".to_string(), "theirs".to_string())];
+    assert_eq!(place.files(), theirs);
+    // It came at the last moment, after the look at what is there.
+    fs::remove_dir_all(wanted.app()).unwrap();
+    place.make(&wanted).unwrap();
+    wanted.exchange = |new, app| {
+        if new.join("Contents").exists() {
+            fs::remove_dir_all(app)?;
+            fs::create_dir(app)?;
+            fs::write(app.join("theirs"), "theirs")?;
+        }
+        folders::exchange(new, app)
+    };
+    assert!(place.make(&wanted).is_err());
+    assert_eq!(place.files(), theirs);
 }

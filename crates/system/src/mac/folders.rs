@@ -1,6 +1,25 @@
-//! The places that a file picker offers.
+//! The places that a file picker offers, and the exchange of two files or folders.
 
+use std::ffi::{c_char, c_uint, CString};
+use std::io;
+use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
+
+unsafe extern "C" {
+    fn renamex_np(from: *const c_char, to: *const c_char, flags: c_uint) -> i32;
+}
+
+/// Exchange what two names of one disk stand for, in one step: each name has one of the two at every moment. An
+/// error when one of them is not there, or when the disk cannot do it.
+pub fn exchange(a: &Path, b: &Path) -> io::Result<()> {
+    const RENAME_SWAP: c_uint = 2;
+    let (a, b) = (CString::new(a.as_os_str().as_bytes())?, CString::new(b.as_os_str().as_bytes())?);
+    // SAFETY: both are strings that end with a zero, and live through the call, which keeps neither.
+    match unsafe { renamex_np(a.as_ptr(), b.as_ptr(), RENAME_SWAP) } {
+        0 => Ok(()),
+        _ => Err(io::Error::last_os_error()),
+    }
+}
 
 /// What a place is, for its icon.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

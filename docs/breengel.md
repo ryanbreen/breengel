@@ -110,6 +110,11 @@ forms are derived below; they implement the tables below without walking an
 unclipped path. The midpoint-circle predicate uses the exact integer closed form specified
 there and its eightfold symmetry, so the literal octant table remains its independent oracle.
 
+A shape, a picture, or a letter of the 5 × 7 font has any size that fits its surface. One that is more than half of a stream's
+work ([stream.md](stream.md)) is cut into bands of rows, or of parts of a row, and a pixel's color depends on the parameters alone, so
+the pixels are the same. At 7680 × 4320 a gradient is 1,080 bands, and a fill is one instance. `crates/suite/tests/large.rs` draws
+with each call at four sizes of a window.
+
 All primitives write opaque pixels (section 2) unless they say otherwise, and change exactly the pixels given
 here, intersected with the surface and the clip.
 
