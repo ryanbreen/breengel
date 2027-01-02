@@ -2,10 +2,13 @@
 //! and a stream of commands, each with whole-number operands. `docs/stream.md` says what every command
 //! draws, to the pixel.
 //!
-//! Breenix's kernel takes the same stream. It has a definition of its own, and `breenix/system` checks
-//! that the two agree.
+//! Breenix's kernel takes the same stream, and checks it with this crate: it needs neither `std` nor, without the
+//! feature `alloc`, an allocator. The words and their encoders are there either way, and the validator with the feature.
+//! What is Breenix's own in the contract is a [`stream::Rules`] there.
 #![no_std]
 #![forbid(unsafe_code)]
+#![cfg_attr(not(feature = "alloc"), allow(dead_code))]
+#[cfg(feature = "alloc")]
 extern crate alloc;
 
 pub mod draw;

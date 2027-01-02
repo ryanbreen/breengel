@@ -4,3 +4,8 @@ version = "0.1.0"
 edition = "2021"
 license = "MIT OR Apache-2.0"
 description = "The stream of drawing commands and its validator"
+
+[features]
+default = ["alloc"]
+# The validator. Its scratch memory is allocated, and a stream is refused where there is none.
+alloc = []

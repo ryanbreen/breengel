@@ -216,11 +216,13 @@ fn handle_at(words: &(impl Words + ?Sized), at: usize) -> u64 {
 }
 
 /// Fallibly allocated open-addressed set of immutable coverage tables.
+#[cfg(feature = "alloc")]
 #[derive(Default)]
 struct CoverageTables {
     slots: alloc::vec::Vec<Option<[u64; 3]>>,
     len: usize,
 }
+#[cfg(feature = "alloc")]
 impl CoverageTables {
     fn hash(key: [u64; 3]) -> usize {
         let mut h = 0x9e3779b97f4a7c15u64;
@@ -276,15 +278,39 @@ pub enum Blending {
     InOrder,
 }
 
+/// What the contract of one system has otherwise, or besides. `()` has nothing of the kind.
+pub trait Rules {
+    /// Steps of work in one pixel of one instance.
+    const PIXEL: u64 = limits::PIXEL;
+    /// The pipelines of the catalog that the system has are those below this number.
+    const PIPELINES: u32 = pipeline::COUNT;
+    /// A pipeline that only a command of the system's own draws with.
+    const OWN_PIPELINE: Option<u32> = None;
+    /// Check a command that is not in this module, whose words `word` reads, and return the rectangle that it draws
+    /// and the steps of one pixel of it.
+    fn command(_code: u32, _length: usize, _has_target: bool, _word: &dyn Fn(usize) -> u32) -> Result<([i32; 4], u64), u32> {
+        Err(error::UNKNOWN_COMMAND)
+    }
+}
+impl Rules for () {}
+
 /// Walk `words` and return its plan, or the first refusal.
+#[cfg(feature = "alloc")]
 pub fn validate(words: &(impl Words + ?Sized), resolver: &impl Resolver) -> Result<Plan, Refusal> {
     walk(words, resolver, Blending::Apart, &mut ())
 }
 
 /// Check `words`, and tell `sink` what they draw.
+#[cfg(feature = "alloc")]
 pub fn walk(words: &(impl Words + ?Sized), resolver: &impl Resolver, blending: Blending, sink: &mut impl Sink) -> Result<Plan, Refusal> {
+    walk_by::<()>(words, resolver, blending, sink)
+}
+
+/// As [`walk`], by the rules of a system.
+#[cfg(feature = "alloc")]
+pub fn walk_by<S: Rules>(words: &(impl Words + ?Sized), resolver: &impl Resolver, blending: Blending, sink: &mut impl Sink) -> Result<Plan, Refusal> {
     let mut plan = Plan::default();
-    match each(words, resolver, blending, sink, &mut plan) {
+    match each::<S>(words, resolver, blending, sink, &mut plan) {
         Ok(()) => Ok(plan),
         Err(error) => Err(Refusal { index: plan.commands, error }),
     }
@@ -389,7 +415,8 @@ fn area([x0, y0, x1, y1]: [u32; 4]) -> u64 {
 }
 
 /// The walk itself. On a refusal, `plan.commands` is the index of the command.
-fn each(words: &(impl Words + ?Sized), resolver: &impl Resolver, blending: Blending, sink: &mut impl Sink, plan: &mut Plan) -> Result<(), u32> {
+#[cfg(feature = "alloc")]
+fn each<S: Rules>(words: &(impl Words + ?Sized), resolver: &impl Resolver, blending: Blending, sink: &mut impl Sink, plan: &mut Plan) -> Result<(), u32> {
     let total = words.len();
     if total == 0 || total as u64 * 4 > limits::STREAM_BYTES {
         return Err(error::STREAM_LENGTH);
@@ -428,7 +455,7 @@ fn each(words: &(impl Words + ?Sized), resolver: &impl Resolver, blending: Blend
                 let t = target.ok_or(error::NO_TARGET)?;
                 let pipe = words.word(at + 2);
                 if pipe & 0x8000_0000 != 0 { return Err(error::FILTERED_SAMPLER); }
-                let weight = d::steps(pipe).ok_or(error::BAD_PIPELINE)?;
+                let weight = d::steps(pipe).filter(|_| pipe < S::PIPELINES).ok_or(error::BAD_PIPELINE)?;
                 let color = words.word(at + 3);
                 let texture = handle_at(words, at + 4);
                 let buffer = handle_at(words, at + 6);
@@ -504,14 +531,14 @@ fn each(words: &(impl Words + ?Sized), resolver: &impl Resolver, blending: Blend
                             let row = a[4] as u64 + (y as i64 - a[1] as i32 as i64) as u64 * 32;
                             let crossings = (resolver.buffer_word(buffer, row + 32) - resolver.buffer_word(buffer, row)) as u64;
                             let one = (1 + crossings) * weight;
-                            if one > limits::PIXEL { return Err(error::WORK_LIMIT); }
+                            if one > S::PIXEL { return Err(error::WORK_LIMIT); }
                             steps = steps.saturating_add(one * (r[2]-r[0]) as u64);
                         }
                         steps
                     } else if pipe == pipeline::BOX_FILTER {
                         let bin = (a[6] as u64).div_ceil(a[2] as u64) * (a[7] as u64).div_ceil(a[3] as u64);
                         let one = 16384 + bin * weight;
-                        if one > limits::PIXEL { return Err(error::WORK_LIMIT); }
+                        if one > S::PIXEL { return Err(error::WORK_LIMIT); }
                         area(r).saturating_mul(one)
                     } else { area(r) * weight };
                     let pass = plan.begin(&mut at_it)?;
@@ -580,11 +607,12 @@ fn each(words: &(impl Words + ?Sized), resolver: &impl Resolver, blending: Blend
                 let t = target.ok_or(error::NO_TARGET)?;
                 let raw = words.word(at + 2);
                 let pipe = raw & 0x7FFF_FFFF;
-                let weight = pipeline::steps(pipe).ok_or(error::BAD_PIPELINE)?;
+                let own = S::OWN_PIPELINE == Some(pipe);
+                let weight = if own { 1 } else { pipeline::steps(pipe).ok_or(error::BAD_PIPELINE)? };
                 if raw & 0x8000_0000 != 0 {
                     return Err(error::FILTERED_SAMPLER);
                 }
-                if pipeline::samples(pipe) != (code == cmd::DRAW_SAMPLED) {
+                if own || pipeline::samples(pipe) != (code == cmd::DRAW_SAMPLED) {
                     return Err(error::WRONG_COMMAND);
                 }
                 // Words of an instance that are in the stream.
@@ -693,7 +721,20 @@ fn each(words: &(impl Words + ?Sized), resolver: &impl Resolver, blending: Blend
                 }
                 scissor = Some(r);
             }
-            _ => return Err(error::UNKNOWN_COMMAND),
+            _ => {
+                let (r, steps) = S::command(code, len, target.is_some(), &|k| words.word(at + k))?;
+                let t = target.ok_or(error::NO_TARGET)?;
+                if r[2] < r[0] || r[3] < r[1] {
+                    return Err(error::BAD_RECT);
+                }
+                plan.draw(1)?;
+                if let Some(r) = clipped(r, t.width, t.height, scissor) {
+                    plan.begin(&mut at_it)?;
+                    plan.pixels(area(r) * steps)?;
+                    plan.area += area(r);
+                    plan.drawn += 1;
+                }
+            }
         }
         at += len;
         plan.commands += 1;

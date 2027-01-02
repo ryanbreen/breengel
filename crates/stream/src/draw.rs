@@ -235,6 +235,7 @@ pub fn encode(
 /// Sweep rectangle x endpoints and maintain maximum y coverage. Coordinates are
 /// clipped to the device maximum, so range updates have at most fourteen levels.
 /// End events sort before starts at the same x, preserving half-open edges.
+#[cfg(feature = "alloc")]
 pub fn disjoint(rectangles: &[[u32; 4]]) -> Result<bool, alloc::collections::TryReserveError> {
     use alloc::vec::Vec;
     if rectangles.len() < 2 { return Ok(true); }
