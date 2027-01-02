@@ -1058,8 +1058,10 @@ EAGAIN 11, ENOMEM 12, EACCES 13, EFAULT 14, EBUSY 16, ENODEV 19, EINVAL 22, EMFI
 ## 26. Paints, glyphs, and paths
 
 `libgfx::paint` and `libgfx::glyphs` draw what a page of text and pictures needs beside the shapes of section 5. Each call costs what
-its pixels cost, and a shape over a whole window is one draw. They need `gpu::PAINTS`. Without it, which is Breenix so far, a call
-that the older pipelines cannot do draws nothing, and the surface's `error` says `ENODEV`.
+its pixels cost, and a shape over a whole window is one draw. Not every device of
+Breenix takes `PAINT`, which `gpu::paints()` says. Where it does not, each call draws the nearest picture that the older pipelines have: edges lie on
+whole pixels, a color with alpha is there from a half on, gradients along or across have up to 64 steps and others one color, a round clip is its box, a
+group is drawn without its opacity, blend mode, and filters, or not at all below a half, and shadows, blurs, and turned pictures are left out.
 
 ### 26.1 Places, the matrix, and the clip
 
@@ -1207,7 +1209,7 @@ stacks for which a font has no ligature, in one font, and the places of some poi
 The text of `libbui` comes here by itself where its own fonts do not show it: for letters that they lack, for scripts that have to be shaped, and for emoji of several
 characters. `fonts::holding` names the system's font for a letter. Such a stretch has whole pixels for its width and stands on the baseline of the text beside it. A line with words
 from right to left has them in the order in which they are read, and a field puts its caret, its selection, and a press there. Everything else is drawn as section
-8.3 says. A system without `gpu::PAINTS` shows a box for a letter that it lacks, as before.
+8.3 says. A device without `PAINT` shows a box for a letter that it lacks, as before.
 
 ## 28. A helper that is shut off (`breengel::helper`)
 

@@ -172,7 +172,7 @@ impl Box64 {
         }))
     }
 
-    fn rect(&self) -> Rect {
+    pub(crate) fn rect(&self) -> Rect {
         Rect { x: self.x0 as i32, y: self.y0 as i32, w: (self.x1 - self.x0).max(0) as i32, h: (self.y1 - self.y0).max(0) as i32 }
     }
 }
@@ -248,7 +248,7 @@ pub(crate) fn word(c: Color) -> u32 {
 
 /// The work of a pixel of `pipe`, with the copy of it that blending reads.
 pub(crate) fn steps(pipe: u32) -> u64 {
-    abi::draw::steps(pipe).expect("a pipeline of the catalog") + u64::from(abi::draw::blended(pipe))
+    gpu::steps(pipe).expect("a pipeline of the catalog") + u64::from(abi::draw::blended(pipe))
 }
 
 /// An instance's parameters: `values`, and zeros.
@@ -440,8 +440,9 @@ impl Surface {
         if square {
             return;
         }
-        if !gpu::PAINTS {
-            return self.fail(-abi::errno::ENODEV);
+        // Without them all of its box is seen.
+        if !gpu::paints() {
+            return;
         }
         if self.rounds.len() == bgl::paint::CLIPS {
             return self.fail(-abi::errno::EINVAL);
@@ -508,7 +509,7 @@ impl Surface {
     }
     /// Whether a group in this one may have a layer with so many pixels each way, and a second one in that.
     pub(crate) fn has_room(&self, width: i64, height: i64) -> bool {
-        self.depth + 2 <= GROUP_DEPTH && 2 * layer_pixels(width.max(1) as usize, height.max(1) as usize) <= self.room
+        gpu::paints() && self.depth + 2 <= GROUP_DEPTH && 2 * layer_pixels(width.max(1) as usize, height.max(1) as usize) <= self.room
     }
     /// What of this surface is known: of a layer only the part that it was lent for.
     pub(crate) fn held(&self) -> Box64 {
@@ -572,7 +573,7 @@ impl Surface {
 
     /// One `PAINT` in the boxes `rects`, which are clipped and apart.
     pub(crate) fn paint(&mut self, source: u32, flags: u32, texture: u64, block: &[u32], rects: &[Box64]) {
-        if !gpu::PAINTS {
+        if !gpu::paints() {
             return self.fail(-abi::errno::ENODEV);
         }
         let each = Price(abi::paint::steps(source, flags, block)) + Price(1) + self.clip_price();

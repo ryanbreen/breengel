@@ -146,10 +146,9 @@ fn shifted(lines: &mut [LineSegment], x: i64, y: i64) {
 /// are broken are left out, and those that have colors of their own, as emoji, are drawn in them. One that the device had no
 /// memory for is left out of this frame alone.
 pub fn draw_glyphs(fb: &mut Surface, font: &dyn Outlines, size: f32, glyphs: &[Glyph], color: impl Into<Rgba>) {
-    let color = color.into();
     let em = font.em();
-    if color.a == 0 || !(size > 0.0 && size < 65_536.0) || !(em > 0.0) { return; }
-    if !gpu::PAINTS && color.a != 255 { return fb.fail(-abi::errno::ENODEV); }
+    let Some(color) = inked(color.into()) else { return };
+    if !(size > 0.0 && size < 65_536.0) || !(em > 0.0) { return; }
     let m = fb.matrix();
     let scale = f64::from(size) / f64::from(em);
     // From the font's units, where y goes up, to pixels.
@@ -161,7 +160,7 @@ pub fn draw_glyphs(fb: &mut Surface, font: &dyn Outlines, size: f32, glyphs: &[G
     let clip = fb.clip_box();
     if clip.is_empty() { return; }
     let plain;
-    let glyphs = if gpu::PAINTS && font.has_colors() {
+    let glyphs = if gpu::paints() && font.has_colors() {
         plain = crate::colored::draw(fb, font, size, glyphs, color);
         &plain[..]
     } else { glyphs };
@@ -250,6 +249,11 @@ pub fn draw_glyphs(fb: &mut Surface, font: &dyn Outlines, size: f32, glyphs: &[G
         broken(fb, &e);
         *held = None;
     }
+}
+
+/// The color that the device draws for one with alpha, or none where nothing of it is to be seen.
+fn inked(color: Rgba) -> Option<Rgba> {
+    if gpu::paints() { (color.a > 0).then_some(color) } else { crate::plain::ink(color, 255) }
 }
 
 /// Whether a glyph that failed for this is broken, or wants too much, so that it is not asked for again. Everything that is
@@ -395,7 +399,8 @@ impl Made {
             }
             fb.mark(whole);
         }
-        let pipe = if gpu::PAINTS { pipeline::COVERAGE_OVER } else { pipeline::COVERAGE };
+        // The older pipeline takes coverage from a target for each channel, which are all the same here.
+        let (pipe, channels) = if gpu::paints() { (pipeline::COVERAGE_OVER, 0) } else { (pipeline::COVERAGE, 1) };
         // A target lives until its draw is made: nothing else may have it any more.
         let mut left: Vec<_> = draws.iter().collect();
         while let Some(page) = left.first().map(|d| d.0.handle()) {
@@ -404,7 +409,7 @@ impl Made {
                 // Where a device mixes one draw's pixels in any order, two that meet are two draws.
                 let meets = !gpu::BLENDS_IN_ORDER && (parts.len() >= 256 || parts.iter().any(|p| !p.0.intersect(&d.2).is_empty()));
                 if d.0.handle() != page || meets { later.push(d); continue; }
-                parts.push((d.2, params(&[d.2.x0, d.2.y0, d.1[0], d.1[1]])));
+                parts.push((d.2, params(&[d.2.x0, d.2.y0, d.1[0], d.1[1], channels])));
                 whole = if whole.is_empty() { d.2 } else { whole.union(&d.2) };
             }
             fb.draw(pipe, color.word(), page, steps(pipe), parts);
@@ -443,7 +448,7 @@ fn filled(fb: &mut Surface, path: &Path, rule: Rule, fill: Fill<'_>, style: Styl
     let Some(seen) = around(&lines).map(|b| b.intersect(&fb.clip_box())).filter(|b| !b.is_empty()) else { return Ok(()) };
     shifted(&mut lines, seen.x0, seen.y0);
     let once = |fb: &mut Surface, color: Rgba| {
-        if !gpu::PAINTS && color.a != 255 { return Err(Error::Device(-abi::errno::ENODEV)); }
+        let Some(color) = inked(color) else { return Ok(()) };
         let mut made = Made::default();
         let large = Price::pixels(&seen) > Price(128 * 128);
         if large { made.large(&lines, seen, rule == Rule::EvenOdd) } else { made.once(&lines, seen, rule == Rule::EvenOdd) }?;
@@ -452,7 +457,6 @@ fn filled(fb: &mut Surface, path: &Path, rule: Rule, fill: Fill<'_>, style: Styl
     if let (Fill::Color(color), true) = (fill, style == Style::PLAIN) {
         return once(fb, color);
     }
-    if !gpu::PAINTS { return Err(Error::Device(-abi::errno::ENODEV)); }
     if style.opacity == 0 { return Ok(()); }
     if !fb.has_room(seen.x1 - seen.x0, seen.y1 - seen.y0) {
         // No room for the paint and a mask: one color has to do.

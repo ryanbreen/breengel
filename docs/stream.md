@@ -1,7 +1,7 @@
 # The stream of commands
 
 BreenGL tells a device what to draw in one language: a stream of 32-bit words. `breengel-stream` defines it, checks it, and
-reads it for a device's translator. Breenix's kernel takes the same stream, but for [what it does not have yet](#what-breenix-does-not-take-yet). It is small on purpose: a fixed
+reads it for a device's translator. Breenix's kernel takes the same stream, but for [what not every device has](#what-not-every-device-takes). It is small on purpose: a fixed
 catalog of 18 pipelines and one paint, and no shader that a program brings. That is what makes the same pixels possible everywhere.
 
 ## Resources
@@ -153,7 +153,9 @@ Then each pixel counts, by its pipeline:
 | 4 more for each shape | anything under a `CLIP` |
 
 These are what a pixel was measured to take beside one of `SOLID`, over 16.8 million pixels, rounded up. A whole screen of a gradient is
-one rectangle. Breenix's kernel counts by the same prices, with a smaller limit for one pixel.
+one rectangle. A system whose device takes longer for a pipeline counts more for it, and may have a smaller limit for one pixel
+(`stream::Rules`). It may also count the texels or the crossings of a rectangle's deepest pixel once more, which a device comes to one after
+another (`Rules::depth`). Breenix's kernel does all three. `gpu::steps` is what a system counts, and the library divides its work by that.
 
 A blended command also counts the pixels that are copied for it: those of the box around its rectangles, and, where that joins
 the copy of an earlier one, the pixels between the two, which are at most 2¹⁶ for a command and 2²⁴ for a stream.
@@ -179,7 +181,7 @@ next context is on a new device. BreenGL makes its own targets, glyphs, and tabl
 A program's own textures are the program's: `libgfx::surface::losses()` counts the losses, and a program that finds a new number
 there uploads its pictures again.
 
-## What Breenix does not take yet
+## What not every device takes
 
-`PAINT`, `CLIP`, `COVERAGE_OVER`, and `SOLID_OVER` are not in Breenix's kernel. A system says with `gpu::PAINTS` whether it has all four.
-Where it does not, what `libgfx::paint` cannot draw by the older pipelines is left out, and the surface's `error` says `ENODEV`.
+`PAINT`, `CLIP`, `COVERAGE_OVER`, and `SOLID_OVER`: Breenix's kernel has them on VirGL alone. A system says with `gpu::paints()` whether it takes all four.
+Where it does not, `libgfx::paint` draws [the nearest picture](breengel.md#26-paints-glyphs-and-paths) that the older pipelines have.

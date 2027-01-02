@@ -640,7 +640,7 @@ fn raster_extreme_work_bound() -> CaseResult {
             let pipe={use bgl::pipeline as p;
                 if name.starts_with("draw_line") {p::LINE}else if name.starts_with("blit_scaled") {p::COPY_SCALED}else if name.contains("circle") {p::CIRCLE_FILL}
                 else if name.starts_with("rounded_rect") {p::ROUNDED_RECT}else if name.starts_with("gradient_v") {p::GRADIENT_V}else if name.starts_with("font::") {p::COVERAGE}else{p::COPY}};
-            let weight=breengel_system::gpu::abi::draw::steps(pipe).expect("a pipeline of the catalog");
+            let weight=breengel_system::gpu::steps(pipe).expect("a pipeline of the catalog");
             let estimate=after.work_estimate-before.work_estimate;
             if estimate < emitted || estimate>area*(weight+1) {
                 return Err(format!("{name} undercounted its GPU work estimate"));
