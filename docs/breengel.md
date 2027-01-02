@@ -1084,7 +1084,8 @@ A gradient has 1 to 64 stops, in the order of their places. Between two stops co
 it has the color of the end, or begins again with `repeat`. Two stops at one place make a hard edge.
 
 A picture that is drawn larger mixes the four nearest pixels, and one that is drawn smaller has the mean of what falls on a pixel, from up to 8 x 8
-samples. With `smooth` off every pixel has the nearest one.
+samples. With `smooth` off every pixel has the nearest one. One of which a pixel has more than 16 texels is made smaller first, by five to sixteen times in
+a step, so four steps are the most that any picture takes, and one of a single texel is drawn at once, however small its box is.
 
 `Texture::from_pixels` makes a picture from rows of BGRA or RGBA, premultiplied or not, and `Texture::replace` writes new pixels over a part
 of it. What was drawn before has what the picture held then.
@@ -1094,6 +1095,11 @@ of it. What was drawn before has what the picture held then.
 `Style` has an opacity and one of the 16 blend modes of W3C's Compositing and Blending Level 1. `Surface::group` draws several things as one picture and then
 puts that down with a style. In a group, `push_clip`, round clips, and the matrix hold as outside. `Filter::Blur` blurs the group, and `Filter::Shadow` puts
 a blurred copy in one color under it. `Surface::blur_behind` blurs what is already drawn inside a box.
+
+Each group has a layer of its own. Groups may be 64 deep in each other, and the layers that are open at a time have 96 Mi pixels together (384 MiB), or
+three times those of the surface where that is more. A group beyond either limit has no layer: what is in it goes where the group would, without its
+opacity, mode, and filters, and one that only takes away, as a mask does, is not drawn. What no one sees, because its box is outside of the clip or its opacity
+is 0, is not drawn either. A layer never shows what an earlier one left in it, and a blur in a group reads nothing beyond the group.
 
 A blur is a Gaussian within 3 of 255, and beyond a deviation of 4 it is made from a smaller picture, so that its cost does not grow with it.
 `shadow` and `inner_shadow` compute the shadow of one box with no picture between. For unequal corners they take the largest radius for all four.
@@ -1110,12 +1116,17 @@ The glyphs of all fonts are kept in pages of 1024 x 1024 pixels, 16 at most, whi
 is emptied. A glyph larger than 256 pixels is not kept. It is drawn as a path.
 
 Where a font has colors, as one of emoji does, a glyph is drawn in them, and the color of the text is only what the font leaves to it. Such a glyph is drawn
-once for its size and kept as a picture, up to 32 MiB of them.
+once for its size and kept as a picture, up to 32 MiB of them. What it takes is added up before: each fill by the pixels of its box, each group, and each draw. Above
+256 Mi pixels it is drawn at a half of its size, or a half of that, and enlarged. One with a side of more than 512 pixels is drawn anew each time, as far as it
+is seen, where that takes up to 32 Mi pixels, and otherwise kept with a side of 1,024.
+
+A glyph that cannot be made, because it is broken or wants too much, is left out. That is remembered, and the frame has no error of it. A font is known by
+its number, from the one counter `libfont::path::next_id`, so two fonts never have one glyph in common.
 
 ### 26.5 Paths
 
 `fill_path` fills contours of lines and curves, by the nonzero or the even-odd rule, with any fill and any style. A curve is cut into lines that are no farther than 0.04 of
-a pixel from it, and the coverage is the area. A large path is made in tiles of 32 x 32 pixels along its edges, and what is inside is drawn without coverage.
+a pixel from it, and the coverage is the area. A path of more than 65,536 lines is left out. A large path is made in tiles of 32 x 32 pixels along its edges, and what is inside is drawn without coverage.
 
 ## 27. Shaping text (`libshape`)
 
@@ -1138,8 +1149,12 @@ A `Face` is one font of a file: TrueType outlines (`glyf`) or PostScript's (`CFF
 (`fvar`, `avar`, `gvar`, `HVAR`, and `MVAR`). Its colors are those of `COLR` of both versions with `CPAL`, or pictures in `sbix` or `CBDT`. Everything that
 it gives is in the font's own units, where y goes up.
 
-A font may be damaged or made to do harm. What is wrong in one glyph or one rule leaves out that glyph or rule. Work is bounded: how deep rules and parts of
-glyphs may refer to others, how many glyphs a text may grow to, and how many steps one text or one glyph may take. Past a bound the text stays as it is so far.
+A font may be damaged or made to do harm. What is wrong in one glyph or one rule leaves out that glyph or rule. Nothing in a font can be read without a budget, and
+each read and each turn of a loop takes a step from it: 4 million to read a font, and as many for a plan, 1 million for an outline, 4 million for a glyph in
+colors, and up to 7 million for a piece of text. A piece has at most 1,024 bytes and ends at a space, or between two letters where there is none. The system fonts
+that want most take about 11,000 steps for a letter, and a step takes one to three nanoseconds. Past its budget a text stays as it is so far, and a glyph is left out.
+Numbers of a font are of a type whose sums and products stop at its largest. Should a panic come from a font all the same, the feature `std`, which is on by
+itself, catches it: a piece of text is then a box for each of its characters.
 
 ### 27.2 Scripts
 

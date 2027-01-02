@@ -164,7 +164,8 @@ fn sample(flags: u32, words: &[u32], texels: &Texels, u: f32, v: f32) -> [u32; 4
         let first = first as i32;
         let last = (high - low) as i32 - 1;
         if repeat {
-            let first = first.min(last);
+            // Half a texel before the first is the last one, and so is what rounding leaves at the end.
+            let first = if first < 0 { last } else { first.min(last) };
             return [low + first as u32, low + if first == last { 0 } else { first as u32 + 1 }, part];
         }
         [low + first.max(0).min(last) as u32, low + (first + 1).max(0).min(last) as u32, part]

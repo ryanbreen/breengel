@@ -1,17 +1,15 @@
 //! PostScript's outlines: the Compact Font Format (Adobe's Technical Notes 5176 and 5177) and its second version in OpenType.
 
 use alloc::vec::Vec;
-use core::ops::Range;
 
 use libfont::path::Path;
 
-use crate::data::{search, Data};
+use crate::data::{search, Data, Num};
 use crate::vary;
 
-/// The deepest that subroutines may call each other, the numbers that may wait, and the steps that a glyph may take.
+/// The deepest that subroutines may call each other, and the numbers that may wait.
 const DEPTH: u32 = 10;
 const STACK: usize = 513;
-const STEPS: u32 = 400_000;
 
 /// What glyphs of one kind share: a list of subroutines, and the variations that hold at first.
 #[derive(Clone, Default)]
@@ -27,45 +25,48 @@ pub(crate) struct Cff {
     globals: Option<Index>,
     privates: Vec<(Private, Option<[f32; 6]>)>,
     /// Where the kind of each glyph is written, when there are several.
-    kinds: Option<usize>,
-    charset: usize,
-    store: Option<usize>,
+    kinds: Option<Num>,
+    charset: Num,
+    store: Option<Num>,
 }
 
 /// A list of pieces of data, as places in the table.
 #[derive(Clone, Copy)]
 struct Index {
-    count: u32,
-    size: usize,
-    offsets: usize,
+    count: Num,
+    size: Num,
+    offsets: Num,
     /// One before the first byte of the first piece.
-    base: usize,
+    base: Num,
 }
 impl Index {
-    fn read(d: Data, at: usize, second: bool) -> Option<(Self, usize)> {
-        let (count, head) = if second { (d.u32(at)?, 4) } else { (d.u16(at)?.into(), 2) };
+    fn read(d: Data, at: impl Into<Num>, second: bool) -> Option<(Self, Num)> {
+        let at = at.into();
+        let (count, at) = if second { (d.n32(at)?, at + 4) } else { (d.n16(at)?, at + 2) };
         if count == 0 {
-            return Some((Self { count, size: 1, offsets: 0, base: 0 }, at + head));
+            return Some((Self { count, size: 1.into(), offsets: 0.into(), base: 0.into() }, at));
         }
-        let size = usize::from(d.u8(at + head)?);
-        if !(1..=4).contains(&size) || count as usize > d.len() {
+        let size = d.n8(at)?;
+        if size < 1 || size > 4 || count > d.len() {
             return None;
         }
-        let offsets = at + head + 1;
-        let index = Self { count, size, offsets, base: offsets + (count as usize + 1) * size - 1 };
-        let end = index.base.checked_add(index.offset(d, count)?)?;
+        let offsets = at + 1;
+        let index = Self { count, size, offsets, base: offsets + (count + 1) * size - 1 };
+        let end = index.base + index.offset(d, count)?;
         Some((index, end))
     }
-    fn offset(&self, d: Data, i: u32) -> Option<usize> {
-        let at = self.offsets + i as usize * self.size;
-        (0..self.size).try_fold(0, |v, k| Some(v << 8 | usize::from(d.u8(at + k)?)))
+    fn offset(&self, d: Data, i: Num) -> Option<Num> {
+        let at = self.offsets + i * self.size;
+        let mut v = Num::default();
+        for k in d.budget().count(self.size) { v = v * 256 + d.n8(at + k)?; }
+        Some(v)
     }
-    fn get(&self, d: Data, i: u32) -> Option<Range<usize>> {
+    fn get<'a>(&self, d: Data<'a>, i: Num) -> Option<Data<'a>> {
         if i >= self.count {
             return None;
         }
-        let (from, to) = (self.base.checked_add(self.offset(d, i)?)?, self.base.checked_add(self.offset(d, i + 1)?)?);
-        (from <= to && to <= d.len()).then_some(from..to)
+        let (from, to) = (self.offset(d, i)?, self.offset(d, i + 1)?);
+        d.part(self.base + from, to.checked_sub(from)?)
     }
     /// Subroutines are called by numbers that are less by this.
     fn bias(&self) -> i32 {
@@ -75,30 +76,30 @@ impl Index {
 
 /// The values of a dictionary that are used here, by their operators.
 fn dictionary(d: Data, mut found: impl FnMut(u16, &[f64])) -> Option<()> {
-    let (mut at, mut values) = (0, Vec::new());
-    while at < d.len() {
+    let (mut at, mut values) = (Num::default(), Vec::new());
+    while at < d.len() { // reads
         let b = d.u8(at)?;
-        at += 1;
+        at = at + 1;
         match b {
             0..=24 => {
-                let op = if b == 12 { at += 1; 0x0c00 | u16::from(d.u8(at - 1)?) } else { b.into() };
+                let op = if b == 12 { at = at + 1; 0x0c00 | u16::from(d.u8(at - 1)?) } else { b.into() };
                 // A blend of a second version leaves the values of the font as it is without variations.
                 if op == 23 {
-                    let n = *values.last()? as usize;
-                    values.truncate(n.min(values.len()));
+                    let n = Num::from(*values.last()?).at();
+                    values.truncate(n);
                 } else {
                     found(op, &values);
                     values.clear();
                 }
             }
-            28 => { values.push(d.i16(at)?.into()); at += 2; }
-            29 => { values.push(d.i32(at)?.into()); at += 4; }
+            28 => { values.push(d.i16(at)?.into()); at = at + 2; }
+            29 => { values.push(d.i32(at)?.into()); at = at + 4; }
             30 => {
                 let (mut whole, mut point, mut power, mut minus, mut exponent) = (0f64, 0i32, 0i32, 1f64, 0i32);
-                'number: loop {
+                'number: loop { // reads
                     let b = d.u8(at)?;
-                    at += 1;
-                    for n in [b >> 4, b & 15] {
+                    at = at + 1;
+                    for n in [b >> 4, b & 15] { // two turns
                         match n {
                             0..=9 if exponent != 0 => power = (power * 10 + i32::from(n)).min(400),
                             0..=9 => { whole = whole * 10.0 + f64::from(n); if point > 0 && point < 400 { point += 1; } }
@@ -113,12 +114,12 @@ fn dictionary(d: Data, mut found: impl FnMut(u16, &[f64])) -> Option<()> {
                 }
                 let by = power * exponent - (point - 1).max(0);
                 let mut v = whole * minus;
-                for _ in 0..by.unsigned_abs().min(400) { v = if by < 0 { v / 10.0 } else { v * 10.0 }; }
+                for _ in d.budget().count(by.unsigned_abs().min(400)) { v = if by < 0 { v / 10.0 } else { v * 10.0 }; }
                 values.push(v);
             }
             32..=246 => values.push(f64::from(b) - 139.0),
-            247..=250 => { values.push((f64::from(b) - 247.0) * 256.0 + f64::from(d.u8(at)?) + 108.0); at += 1; }
-            251..=254 => { values.push(-(f64::from(b) - 251.0) * 256.0 - f64::from(d.u8(at)?) - 108.0); at += 1; }
+            247..=250 => { values.push((f64::from(b) - 247.0) * 256.0 + f64::from(d.u8(at)?) + 108.0); at = at + 1; }
+            251..=254 => { values.push(-(f64::from(b) - 251.0) * 256.0 - f64::from(d.u8(at)?) - 108.0); at = at + 1; }
             _ => return None,
         }
         if values.len() > STACK {
@@ -135,55 +136,55 @@ fn matrix(v: &[f64]) -> Option<[f32; 6]> {
 
 impl Cff {
     pub fn parse(d: Data, second: bool) -> Option<Self> {
-        let head = usize::from(d.u8(2)?);
+        let head = d.n8(2)?;
         let (top, globals) = if second {
-            let size = usize::from(d.u16(3)?);
-            (head..head + size, Index::read(d, head + size, true)?.0)
+            let size = d.n16(3)?;
+            (d.part(head, size)?, Index::read(d, head + size, true)?.0)
         } else {
             let (_, tops) = Index::read(d, head, false)?;
             let (tops, strings) = Index::read(d, tops, false)?;
             let (_, globals) = Index::read(d, strings, false)?;
-            (tops.get(d, 0)?, Index::read(d, globals, false)?.0)
+            (tops.get(d, 0.into())?, Index::read(d, globals, false)?.0)
         };
-        let (mut strings, mut charset, mut private, mut list, mut kinds, mut store, mut whole, mut kind) = (0, 0, None, None, None, None, None, 2.0);
-        dictionary(d.part(top.start, top.len())?, |op, v| match (op, v) {
-            (17, [at]) => strings = *at as usize,
-            (15, [at]) => charset = *at as usize,
-            (18, [size, at]) => private = Some((*size as usize, *at as usize)),
-            (24, [at]) => store = Some(*at as usize + 2),
+        let (mut strings, mut charset, mut private, mut list, mut kinds, mut store, mut whole, mut kind) = (Num::default(), Num::default(), None, None, None, None, None, 2.0);
+        dictionary(top, |op, v| match (op, v) {
+            (17, [at]) => strings = Num::from(*at),
+            (15, [at]) => charset = Num::from(*at),
+            (18, [size, at]) => private = Some((Num::from(*size), Num::from(*at))),
+            (24, [at]) => store = Some(Num::from(*at) + 2),
             (0x0c07, v) => whole = matrix(v),
             (0x0c06, [k]) => kind = *k,
-            (0x0c24, [at]) => list = Some(*at as usize),
-            (0x0c25, [at]) => kinds = Some(*at as usize),
+            (0x0c24, [at]) => list = Some(Num::from(*at)),
+            (0x0c25, [at]) => kinds = Some(Num::from(*at)),
             _ => {}
         })?;
         if kind != 2.0 {
             return None;
         }
-        let read = |place: Option<(usize, usize)>| {
+        let read = |place: Option<(Num, Num)>| {
             let mut p = Private::default();
             if let Some((size, at)) = place {
                 let mut local = None;
                 let part = d.part(at, size);
                 if let Some(part) = part {
                     dictionary(part, |op, v| match (op, v) {
-                        (19, [by]) => local = Some(*by as usize),
+                        (19, [by]) => local = Some(Num::from(*by)),
                         (22, [v]) => p.variation = *v as u16,
                         _ => {}
                     });
                 }
-                p.subroutines = local.and_then(|by| Index::read(d, at.checked_add(by)?, second)).map(|i| i.0);
+                p.subroutines = local.and_then(|by| Index::read(d, at + by, second)).map(|i| i.0);
             }
             p
         };
         let mut privates = Vec::new();
         if let Some(at) = list {
             let (fonts, _) = Index::read(d, at, second)?;
-            for i in 0..fonts.count.min(256) {
+            for i in d.budget().count(fonts.count.min(256)) {
                 let (mut place, mut own) = (None, None);
                 let font = fonts.get(d, i)?;
-                dictionary(d.part(font.start, font.len())?, |op, v| match (op, v) {
-                    (18, [size, at]) => place = Some((*size as usize, *at as usize)),
+                dictionary(font, |op, v| match (op, v) {
+                    (18, [size, at]) => place = Some((Num::from(*size), Num::from(*at))),
                     (0x0c07, v) => own = matrix(v),
                     _ => {}
                 })?;
@@ -203,25 +204,25 @@ impl Cff {
         Some(Self { second, strings, globals: Some(globals), kinds: kinds.filter(|_| list.is_some()), privates, charset, store })
     }
 
-    fn kind(&self, d: Data, glyph: u16) -> Option<usize> {
-        let Some(at) = self.kinds else { return Some(0) };
+    fn kind(&self, d: Data, glyph: u16) -> Option<Num> {
+        let Some(at) = self.kinds else { return Some(Num::default()) };
         let d = d.from(at)?;
         let (count, size, wide) = match d.u8(0)? {
-            0 => return d.u8(1 + usize::from(glyph)).map(usize::from),
-            3 => (usize::from(d.u16(1)?), 3, false),
-            4 => (d.u32(1)? as usize, 6, true),
+            0 => return d.n8(Num::from(glyph) + 1),
+            3 => (d.n16(1)?, 3, false),
+            4 => (d.n32(1)?, 6, true),
             _ => return None,
         };
         let head = if wide { 5 } else { 3 };
-        let first = |i: usize| if wide { d.u32(head + i * size) } else { d.u16(head + i * size).map(u32::from) };
+        let first = |i: Num| if wide { d.u32(i * size + head) } else { d.u16(i * size + head).map(u32::from) };
         let i = search(count, |i| Some(if first(i)? > glyph.into() { core::cmp::Ordering::Greater } else if first(i + 1)? <= glyph.into() { core::cmp::Ordering::Less } else { core::cmp::Ordering::Equal }))?;
-        if wide { d.u16(head + i * size + 4).map(usize::from) } else { d.u8(head + i * size + 2).map(usize::from) }
+        if wide { d.n16(i * size + head + 4) } else { d.n8(i * size + head + 2) }
     }
 
     pub fn outline(&self, d: Data, glyph: u16, place: &[f32], path: &mut Path) -> Option<()> {
-        let (private, matrix) = self.privates.get(self.kind(d, glyph)?)?;
+        let (private, matrix) = self.privates.get(self.kind(d, glyph)?.at())?;
         let code = self.strings.get(d, glyph.into())?;
-        let mut run = Run { font: self, d, private, place, path, stack: Vec::with_capacity(48), at: [0.0; 2], open: false, hints: 0, wide: self.second, steps: STEPS, shares: None, variation: private.variation, kept: [0.0; 32] };
+        let mut run = Run { font: self, d, private, place, path, stack: Vec::with_capacity(48), at: [0.0; 2], open: false, hints: Num::default(), wide: self.second, shares: None, variation: private.variation, kept: [0.0; 32] };
         let first = run.path.steps.len();
         if run.code(code, 0).is_none() {
             path.steps.truncate(first);
@@ -268,15 +269,15 @@ impl Cff {
             return None;
         }
         let d = d.from(self.charset)?;
-        let (format, mut glyph, mut at) = (d.u8(0)?, 1u32, 1);
-        while glyph < self.strings.count {
+        let (format, mut glyph, mut at) = (d.u8(0)?, Num::from(1), Num::from(1));
+        while glyph < self.strings.count { // reads
             let first = d.u16(at)?;
-            let left = match format { 0 => 0, 1 => u32::from(d.u8(at + 2)?), _ => u32::from(d.u16(at + 2)?) };
-            if let Some(n) = name.checked_sub(first).filter(|&n| u32::from(n) <= left) {
-                return u16::try_from(glyph + u32::from(n)).ok();
+            let left = match format { 0 => Num::default(), 1 => d.n8(at + 2)?, _ => d.n16(at + 2)? };
+            if let Some(n) = name.checked_sub(first).filter(|&n| left >= n) {
+                return (glyph + n).u16();
             }
-            glyph += left + 1;
-            at += match format { 0 => 2, 1 => 3, _ => 4 };
+            glyph = glyph + left + 1;
+            at = at + match format { 0 => 2, 1 => 3, _ => 4 };
         }
         None
     }
@@ -292,10 +293,9 @@ struct Run<'a, 'p> {
     stack: Vec<f32>,
     at: [f32; 2],
     open: bool,
-    hints: usize,
+    hints: Num,
     /// The width, which comes before the first operator's values, was seen.
     wide: bool,
-    steps: u32,
     /// How much of each region of a variation holds.
     shares: Option<Vec<f32>>,
     variation: u16,
@@ -334,39 +334,42 @@ impl Run<'_, '_> {
     }
     fn hint(&mut self) {
         self.width(None);
-        self.hints += self.stack.len() / 2;
+        self.hints = self.hints + self.stack.len() / 2;
         self.stack.clear();
     }
     fn regions(&mut self) -> Option<usize> {
         if self.shares.is_none() {
             let store = self.d.from(self.font.store?)?;
-            let data = store.link32(8 + usize::from(self.variation) * 4).filter(|_| self.variation < store.u16(6).unwrap_or(0))?;
-            let (count, regions) = (usize::from(data.u16(4)?), store.link32(2)?);
-            let axes = usize::from(regions.u16(0)?);
-            self.steps = self.steps.checked_sub(u32::try_from(count * axes).ok()?)?;
-            self.shares = Some((0..count).map(|i| if self.place.is_empty() { Some(0.0) } else { vary::region(regions, axes, data.u16(6 + i * 2)?, self.place) }).collect::<Option<_>>()?);
+            let data = store.link32(Num::from(self.variation) * 4 + 8).filter(|_| self.variation < store.u16(6).unwrap_or(0))?;
+            let (count, regions) = (data.n16(4)?, store.link32(2)?);
+            let axes = regions.n16(0)?;
+            let mut all = Vec::new();
+            for i in self.d.budget().count(count) {
+                all.push(if self.place.is_empty() { 0.0 } else { vary::region(regions, axes, data.u16(6 + i * 2)?, self.place)? });
+            }
+            self.shares = Some(all);
         }
         self.shares.as_ref().map(Vec::len)
     }
 
     /// Run a piece of code. It says whether the glyph has ended.
-    fn code(&mut self, code: Range<usize>, depth: u32) -> Option<bool> {
+    fn code(&mut self, code: Data, depth: u32) -> Option<bool> {
         if depth > DEPTH {
             return None;
         }
-        let d = self.d;
-        let (mut at, end) = (code.start, code.end);
-        while at < end {
-            self.steps = self.steps.checked_sub(1)?;
+        let (budget, d) = (self.d.budget(), code);
+        let mut at = Num::default();
+        // Each number is put down, and taken up again once by what uses it.
+        while at < d.len() { // reads
             let b = d.u8(at)?;
-            at += 1;
+            at = at + 1;
             let mut number = None;
             match b {
-                28 => { number = Some(d.i16(at)?.into()); at += 2; }
+                28 => { number = Some(d.i16(at)?.into()); at = at + 2; }
                 32..=246 => number = Some(f32::from(b) - 139.0),
-                247..=250 => { number = Some((f32::from(b) - 247.0) * 256.0 + f32::from(d.u8(at)?) + 108.0); at += 1; }
-                251..=254 => { number = Some(-(f32::from(b) - 251.0) * 256.0 - f32::from(d.u8(at)?) - 108.0); at += 1; }
-                255 => { number = Some(d.fixed(at)?); at += 4; }
+                247..=250 => { number = Some((f32::from(b) - 247.0) * 256.0 + f32::from(d.u8(at)?) + 108.0); at = at + 1; }
+                251..=254 => { number = Some(-(f32::from(b) - 251.0) * 256.0 - f32::from(d.u8(at)?) - 108.0); at = at + 1; }
+                255 => { number = Some(d.fixed(at)?); at = at + 4; }
                 _ => {}
             }
             if let Some(v) = number {
@@ -380,7 +383,7 @@ impl Run<'_, '_> {
                 1 | 3 | 18 | 23 => self.hint(),
                 19 | 20 => {
                     self.hint();
-                    at += self.hints.div_ceil(8);
+                    at = at + (self.hints + 7).over(8);
                 }
                 21 => {
                     self.width(Some(2));
@@ -396,28 +399,34 @@ impl Run<'_, '_> {
                 }
                 5 => {
                     let v = core::mem::take(&mut self.stack);
-                    for p in v.chunks_exact(2) { self.line(p[0], p[1]); }
+                    for p in v.chunks_exact(2) { // what was read
+                        self.line(p[0], p[1]);
+                    }
                 }
                 6 | 7 => {
                     let v = core::mem::take(&mut self.stack);
-                    for (i, &v) in v.iter().enumerate() {
+                    for (i, &v) in v.iter().enumerate() { // what was read
                         if (i % 2 == 0) == (b == 6) { self.line(v, 0.0) } else { self.line(0.0, v) }
                     }
                 }
                 8 | 24 | 25 => {
                     let v = core::mem::take(&mut self.stack);
                     let lines = if b == 25 { v.len().checked_sub(6)? / 2 * 2 } else { 0 };
-                    for p in v[..lines].chunks_exact(2) { self.line(p[0], p[1]); }
+                    for p in v[..lines].chunks_exact(2) { // what was read
+                        self.line(p[0], p[1]);
+                    }
                     let curves = v[lines..].chunks_exact(6);
                     let rest = curves.remainder();
-                    for c in curves { self.curve([c[0], c[1], c[2], c[3], c[4], c[5]]); }
+                    for c in curves { // what was read
+                        self.curve([c[0], c[1], c[2], c[3], c[4], c[5]]);
+                    }
                     if b == 24 { self.line(*rest.first()?, *rest.get(1)?); }
                 }
                 26 | 27 => {
                     let v = core::mem::take(&mut self.stack);
                     let odd = v.len() % 4 == 1;
                     let mut first = if odd { v[0] } else { 0.0 };
-                    for c in v[usize::from(odd)..].chunks_exact(4) {
+                    for c in v[usize::from(odd)..].chunks_exact(4) { // what was read
                         self.curve(if b == 26 { [first, c[0], c[1], c[2], 0.0, c[3]] } else { [c[0], first, c[1], c[2], c[3], 0.0] });
                         first = 0.0;
                     }
@@ -426,7 +435,7 @@ impl Run<'_, '_> {
                     let v = core::mem::take(&mut self.stack);
                     let mut across = b == 31;
                     let count = v.len() / 4;
-                    for (i, c) in v.chunks_exact(4).enumerate() {
+                    for (i, c) in v.chunks_exact(4).enumerate() { // what was read
                         let last = if i + 1 == count && v.len() % 4 == 1 { v[v.len() - 1] } else { 0.0 };
                         self.curve(if across { [c[0], 0.0, c[1], c[2], last, c[3]] } else { [0.0, c[0], c[1], c[2], c[3], last] });
                         across = !across;
@@ -434,8 +443,8 @@ impl Run<'_, '_> {
                 }
                 10 | 29 => {
                     let list = if b == 10 { self.private.subroutines } else { self.font.globals }?;
-                    let i = self.stack.pop()? as i32 + list.bias();
-                    let code = list.get(d, u32::try_from(i).ok()?)?;
+                    let i = (self.stack.pop()? as i32).checked_add(list.bias()).filter(|&i| i >= 0)?;
+                    let code = list.get(self.d, i.into())?;
                     if self.code(code, depth + 1)? {
                         return Some(true);
                     }
@@ -450,10 +459,10 @@ impl Run<'_, '_> {
                         // A letter with an accent, both by their codes.
                         self.stack.clear();
                         if core::mem::take(&mut self.open) { self.path.close(); }
-                        for (code, from) in [(base, [0.0; 2]), (accent, [x, y])] {
-                            let glyph = self.font.standard(d, code as u8)?;
-                            let code = self.font.strings.get(d, glyph.into())?;
-                            (self.at, self.hints, self.wide) = (from, 0, false);
+                        for (code, from) in [(base, [0.0; 2]), (accent, [x, y])] { // two turns
+                            let glyph = self.font.standard(self.d, code as u8)?;
+                            let code = self.font.strings.get(self.d, glyph.into())?;
+                            (self.at, self.hints, self.wide) = (from, Num::default(), false);
                             self.code(code, DEPTH / 2 + 1)?;
                             if core::mem::take(&mut self.open) { self.path.close(); }
                             self.stack.clear();
@@ -462,23 +471,22 @@ impl Run<'_, '_> {
                     return Some(true);
                 }
                 15 => {
-                    self.variation = self.stack.pop()? as u16;
-                    self.shares = None;
+                    let other = self.stack.pop()? as u16;
+                    if core::mem::replace(&mut self.variation, other) != other { self.shares = None; }
                 }
                 16 => {
-                    let n = self.stack.pop()? as usize;
-                    let count = self.regions()?;
+                    let (n, count) = (Num::from(f64::from(self.stack.pop()?)).at(), self.regions()?);
                     let first = self.stack.len().checked_sub(n.checked_mul(count + 1)?)?;
-                    self.steps = self.steps.checked_sub((n * count) as u32)?;
-                    for i in 0..n {
-                        let by: f32 = self.shares.as_ref()?.iter().enumerate().map(|(k, s)| s * self.stack[first + n + i * count + k]).sum();
+                    budget.spend(n * count)?;
+                    for i in 0..n { // paid above
+                        let by: f32 = self.shares.as_ref()?.iter().enumerate().map(|(k, s)| s * self.stack[first + n + i * count + k]).sum(); // paid above
                         self.stack[first + i] += by;
                     }
                     self.stack.truncate(first + n);
                 }
                 12 => {
                     let op = d.u8(at)?;
-                    at += 1;
+                    at = at + 1;
                     self.escape(op)?;
                 }
                 _ => return None,
@@ -534,10 +542,10 @@ impl Run<'_, '_> {
             18 => return self.stack.pop().map(|_| ()),
             20 => {
                 let (i, v) = (self.stack.pop()?, self.stack.pop()?);
-                *self.kept.get_mut(i as usize)? = v;
+                *self.kept.get_mut(Num::from(f64::from(i)).at())? = v;
                 return Some(());
             }
-            21 => { let i = self.stack.pop()?; *self.kept.get(i as usize)? }
+            21 => { let i = self.stack.pop()?; *self.kept.get(Num::from(f64::from(i)).at())? }
             22 => {
                 let (v2, v1, s2, s1) = (self.stack.pop()?, self.stack.pop()?, self.stack.pop()?, self.stack.pop()?);
                 if v1 <= v2 { s1 } else { s2 }
@@ -552,12 +560,13 @@ impl Run<'_, '_> {
                 a
             }
             29 => {
-                let i = self.stack.pop()?.max(0.0) as usize;
-                *self.stack.get(self.stack.len().checked_sub(i + 1)?)?
+                let i = Num::from(f64::from(self.stack.pop()?));
+                *self.stack.get(Num::from(self.stack.len()).checked_sub(i + 1)?.at())?
             }
             30 => {
-                let (j, n) = (self.stack.pop()? as i64, self.stack.pop()? as usize);
+                let (j, n) = (self.stack.pop()? as i64, Num::from(f64::from(self.stack.pop()?)).at());
                 let first = self.stack.len().checked_sub(n)?;
+                self.d.budget().spend(n)?;
                 if n > 0 { self.stack[first..].rotate_right(j.rem_euclid(n as i64) as usize); }
                 return Some(());
             }

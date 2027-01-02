@@ -93,6 +93,9 @@ A `PAINT` draws one shape, and its rectangles are only where it is drawn. Its bl
 | 5 shadow | the color, by how much of a Gaussian around the pixel falls on the box. With round corners it is summed in 16 strips |
 | 6 blur | the sum of `2n − 1` texels across, or down with `DOWN`, by their weights in 65,536ths |
 
+No sample of a picture reads outside of the rectangle of words 40 to 43. Beyond its sides the texels of its edge go on. With `REPEAT` it begins
+again: a place is brought into the rectangle by taking whole sizes away, and what rounding leaves before the first texel is in the last one.
+
 The flags are the blend mode (bits 0 to 4), `HOLE` (5), `OPAQUE` (6: alpha becomes 255), `REPEAT` (7), `NEAREST` (8), `SOLID` (9: a
 picture's alpha is taken as 255), `RED` (10) and `ALPHA` (11: a picture's channel says how much there is of the color), `INSIDE` (12: a shadow is
 where its box is not), and `DOWN` (13). Blend modes 0 to 15 are those of W3C's

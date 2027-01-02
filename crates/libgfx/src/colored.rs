@@ -1,11 +1,13 @@
 //! Glyphs with colors of their own, as emoji: layers and graphs of paint, and pictures. Each is drawn once for a font, a
-//! size, and a color of the text, and kept as a picture, up to `HELD` bytes of them.
+//! size, and a color of the text, and kept as a picture, up to `HELD` bytes of them. What a glyph takes is known before any of
+//! it is drawn: one that wants too much is drawn smaller and then enlarged, and where that is too much still, or anything
+//! fails, it is left to its outline, which is remembered.
 
 use alloc::collections::BTreeMap;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 
-use breengel_system::{gpu::abi, slot::Slot};
+use breengel_system::slot::Slot;
 use libfont::color::{mode, Act, Colored, Extend, Paint, Stop as Part};
 use libfont::path::{Outlines, Path};
 
@@ -14,15 +16,38 @@ use crate::device;
 use crate::glyphs::{fill_path, Glyph, Rule};
 use crate::matrix::{floor, sqrt, Matrix};
 use crate::paint::{self, blend, Area, Corners, Fill, Rgba, Stop, Style};
-use crate::surface::{Box64, Format, Rect, Surface};
+use crate::surface::{Box64, Format, Rect, Surface, SurfaceError, GROUP_DEPTH};
 
 /// The most bytes of such glyphs that are kept, and the largest side of one.
 pub const HELD: usize = 32 << 20;
 const LARGE: i64 = 512;
+/// The side of what is kept of a larger one that costs too much to draw each time.
+const ENLARGED: f64 = 1024.0;
+/// What a glyph may take, in pixels that are filled: one that is kept, and one that is drawn each time.
+const ONCE: u64 = 256 << 20;
+const AGAIN: u64 = 32 << 20;
+/// A draw takes as long as so many pixels, a group as so many, and a step of a path as so many.
+const DRAW: u64 = 1 << 12;
+const GROUP: u64 = 1 << 18;
+const STEP: u64 = 1 << 4;
+/// The most pixels of a picture in a font.
+const PICTURE: u64 = 16 << 20;
 
 /// A font, its matrix to pixels, a glyph, and the color of the text.
 type Key = (u64, [u32; 4], u32, u32);
-struct Kept { picture: Arc<Surface>, left: i64, top: i64, used: u64 }
+struct Kept { it: Drawn, used: u64 }
+/// A glyph as a picture, `by` times as large as it is to be, and where that is from the glyph's origin.
+#[derive(Clone)]
+struct Drawn { picture: Arc<Surface>, left: i64, top: i64, by: f64 }
+enum Made {
+    Kept(Drawn),
+    /// It is on the surface, or nothing of it is to be seen.
+    Done,
+    /// It has no colors, or cannot be drawn in them.
+    Nothing,
+    /// The device is lost.
+    Lost,
+}
 #[derive(Default)]
 struct Cache { all: BTreeMap<Key, Option<Kept>>, bytes: usize, clock: u64, losses: u64 }
 static CACHE: Slot<Option<Cache>> = Slot::new(None);
@@ -37,12 +62,18 @@ pub(crate) fn draw(fb: &mut Surface, font: &dyn Outlines, em: f32, glyphs: &[Gly
     let scale = f64::from(em) / f64::from(font.em());
     let [a, b, c, d, _, _] = m.0;
     let turn = [(a * scale) as f32, (b * scale) as f32, (-c * scale) as f32, (-d * scale) as f32];
-    let longer = sqrt((a * a + b * b).max(c * c + d * d));
+    let pixels = f64::from(em) * sqrt((a * a + b * b).max(c * c + d * d));
     let ink = [color.r, color.g, color.b, 255];
     let style = Style::opacity(color.a);
     let losses = device::losses();
+    let clip = fb.clip_box();
+    let reach = 4.0 * pixels + 2.0;
     let mut plain = Vec::new();
     for g in glyphs {
+        let [x, y] = m.apply(g.x.into(), g.y.into());
+        // Nothing of a glyph is farther from its origin than some ems.
+        if !(x > clip.x0 as f64 - reach && x < clip.x1 as f64 + reach && y > clip.y0 as f64 - reach && y < clip.y1 as f64 + reach) { continue; }
+        let at = [floor(x + 0.5) as i64, floor(y + 0.5) as i64];
         let key = (font.id(), turn.map(f32::to_bits), g.id, u32::from_be_bytes(ink));
         let mut held = CACHE.hold(device::pid(), |_| None);
         if held.as_ref().is_none_or(|c| c.losses != losses) { *held = Some(Cache { losses, ..Cache::default() }); }
@@ -50,96 +81,181 @@ pub(crate) fn draw(fb: &mut Surface, font: &dyn Outlines, em: f32, glyphs: &[Gly
         cache.clock += 1;
         let known = cache.all.get_mut(&key).map(|k| k.as_mut().map(|k| {
             k.used = cache.clock;
-            (k.picture.clone(), k.left, k.top)
+            k.it.clone()
         }));
         drop(held);
-        let [x, y] = m.apply(g.x.into(), g.y.into());
-        let at = [floor(x + 0.5) as i64, floor(y + 0.5) as i64];
         let found = match known {
             Some(None) => { plain.push(*g); continue }
-            Some(Some(k)) => Some(k),
-            None => {
-                let Some(what) = font.color(g.id, (f64::from(em) * longer) as f32, ink) else {
-                    keep(key, None);
-                    plain.push(*g);
-                    continue;
-                };
-                let to = |x: f64, y: f64| Matrix([turn[0].into(), turn[1].into(), turn[2].into(), turn[3].into(), x, y]);
-                let picture = match &what {
-                    Colored::Picture { png, .. } => match libimg::Decoded::png(png).ok().and_then(|p| Texture::from_decoded(p).ok()) {
-                        Some(p) => Some(p),
-                        // One that cannot be read is as good as none.
-                        None => { keep(key, None); plain.push(*g); continue }
-                    },
-                    Colored::Acts(..) => None,
-                };
-                let area = match (&what, &picture) {
-                    (Colored::Picture { left, bottom, scale, .. }, Some(p)) => Area::new(*left, *bottom, p.width() as f32 * scale, p.height() as f32 * scale),
-                    (Colored::Acts(_, b), _) => Area::new(b[0], b[1], b[2] - b[0], b[3] - b[1]),
-                    _ => continue,
-                };
-                if !(area.w > 0.0 && area.h > 0.0 && area.w < 1e6 && area.h < 1e6) { continue; }
-                let all = paint::bounds(&to(0.0, 0.0), &area);
-                let (w, h) = (all.x1 - all.x0, all.y1 - all.y0);
-                let put = |fb: &mut Surface, matrix: Matrix, within: Box64| {
-                    let before = fb.replace_matrix(matrix);
-                    match (&what, &picture) {
-                        (Colored::Acts(acts, _), _) => steps(fb, &mut acts.iter(), within),
-                        (_, Some(p)) => {
-                            // The rows of a picture go down, and the font's units up.
-                            fb.replace_matrix(matrix.with(&Matrix([1.0, 0.0, 0.0, -1.0, area.x.into(), f64::from(area.y + area.h)])));
-                            paint::picture(fb, p, Area::new(0.0, 0.0, area.w, area.h), Style::PLAIN);
-                        }
-                        _ => {}
-                    }
-                    fb.replace_matrix(before);
-                };
-                if w > LARGE || h > LARGE {
-                    let seen = all.moved(at[0], at[1]).intersect(&fb.clip_box());
-                    if !seen.is_empty() {
-                        let matrix = to(at[0] as f64, at[1] as f64);
-                        fb.isolated(rect(&seen), style, &[], |layer| put(layer, matrix, seen));
-                    }
-                    continue;
-                }
-                match Surface::storage(w as usize, h as usize, Format::BGRA_PREMULTIPLIED) {
-                    Ok(mut s) => {
-                        let whole = Box64 { x0: 0, y0: 0, x1: w, y1: h };
-                        s.batch(|s| put(s, to(-all.x0 as f64, -all.y0 as f64), whole));
-                        if let Some(e) = s.error() { fb.fail(e); continue; }
-                        let s = Arc::new(s);
-                        keep(key, Some((s.clone(), all.x0, all.y0)));
-                        Some((s, all.x0, all.y0))
-                    }
-                    Err(_) => { fb.fail(-abi::errno::ENOMEM); continue }
-                }
-            }
+            Some(Some(k)) => k,
+            None => match make(fb, font, g.id, turn, pixels as f32, ink, at, style) {
+                Made::Kept(k) => { keep(key, Some(k.clone())); k }
+                Made::Nothing => { keep(key, None); plain.push(*g); continue }
+                Made::Done | Made::Lost => continue,
+            },
         };
-        let Some((picture, left, top)) = found else { continue };
         let before = fb.replace_matrix(Matrix::IDENTITY);
-        let area = Area::new((at[0] + left) as f32, (at[1] + top) as f32, picture.width() as f32, picture.height() as f32);
-        let from = Area::new(0.0, 0.0, area.w, area.h);
-        paint::fill_with(fb, area, Corners::SQUARE, Fill::Picture { source: &*picture, from, to: area, smooth: false, repeat: false }, style);
+        let Drawn { picture, left, top, by } = &found;
+        let (w, h) = (picture.width() as f32, picture.height() as f32);
+        let area = if *by == 1.0 {
+            Area::new((at[0] + left) as f32, (at[1] + top) as f32, w, h)
+        } else {
+            Area::new((at[0] as f64 + *left as f64 / by) as f32, (at[1] as f64 + *top as f64 / by) as f32, (f64::from(w) / by) as f32, (f64::from(h) / by) as f32)
+        };
+        paint::fill_with(fb, area, Corners::SQUARE, Fill::Picture { source: &**picture, from: Area::new(0.0, 0.0, w, h), to: area, smooth: *by != 1.0, repeat: false }, style);
         fb.replace_matrix(before);
     }
     plain
 }
 
-fn keep(key: Key, what: Option<(Arc<Surface>, i64, i64)>) {
+/// Draw a glyph for the first time, as a picture that is kept. A large one is drawn on the surface where that is cheap enough.
+#[allow(clippy::too_many_arguments)]
+fn make(fb: &mut Surface, font: &dyn Outlines, id: u32, turn: [f32; 4], pixels: f32, ink: libfont::color::Color, at: [i64; 2], style: Style) -> Made {
+    let Some(what) = font.color(id, pixels, ink) else { return Made::Nothing };
+    let to = |x: f64, y: f64, by: f64| Matrix([f64::from(turn[0]) * by, f64::from(turn[1]) * by, f64::from(turn[2]) * by, f64::from(turn[3]) * by, x, y]);
+    let (area, picture, costs, modes) = match &what {
+        Colored::Picture { png, left, bottom, scale } => {
+            // Its size is in the header, before anything is unpacked.
+            let side = |at: usize| png.get(at..at + 4).and_then(|b| b.try_into().ok()).map_or(u64::MAX, |b| u32::from_be_bytes(b).into());
+            if side(16).saturating_mul(side(20)) > PICTURE { return Made::Nothing; }
+            let Some(p) = libimg::Decoded::png(png).ok().and_then(|p| Texture::from_decoded(p).ok()) else { return Made::Nothing };
+            (Area::new(*left, *bottom, p.width() as f32 * scale, p.height() as f32 * scale), Some(p), Vec::new(), Vec::new())
+        }
+        Colored::Acts(acts, b) => {
+            let Some(modes) = modes(acts) else { return Made::Nothing };
+            (Area::new(b[0], b[1], b[2] - b[0], b[3] - b[1]), None, acts.iter().map(cost).collect(), modes)
+        }
+    };
+    if !(area.w > 0.0 && area.h > 0.0 && area.w < 1e6 && area.h < 1e6 && area.x.abs() < 1e6 && area.y.abs() < 1e6) { return Made::Nothing; }
+    let put = |fb: &mut Surface, matrix: Matrix, within: Box64| {
+        let before = fb.replace_matrix(matrix);
+        match (&what, &picture) {
+            (Colored::Acts(acts, _), _) => steps(fb, &mut acts.iter(), &mut modes.iter(), within),
+            (_, Some(p)) => {
+                // The rows of a picture go down, and the font's units up.
+                fb.replace_matrix(matrix.with(&Matrix([1.0, 0.0, 0.0, -1.0, area.x.into(), f64::from(area.y + area.h)])));
+                paint::picture(fb, p, Area::new(0.0, 0.0, area.w, area.h), Style::PLAIN);
+            }
+            _ => {}
+        }
+        fb.replace_matrix(before);
+    };
+    let mut by = 1.0;
+    let all = paint::bounds(&to(0.0, 0.0, 1.0), &area);
+    let longest = (all.x1 - all.x0).max(all.y1 - all.y0);
+    if longest > LARGE {
+        let seen = all.moved(at[0], at[1]).intersect(&fb.clip_box());
+        if seen.is_empty() { return Made::Done; }
+        by = match &picture {
+            // It is no sharper than it is in the font.
+            Some(p) => (p.width().max(p.height()) as f64).clamp(64.0, ENLARGED) / longest as f64,
+            None => {
+                let matrix = to(at[0] as f64, at[1] as f64, 1.0);
+                if price(&costs, &matrix, seen) <= AGAIN {
+                    let before = fb.error();
+                    fb.isolated(rect(&seen), style, &[], |layer| put(layer, matrix, seen));
+                    return match fb.forgive(before) {
+                        true if fb.error().is_some() => Made::Lost,
+                        true => Made::Nothing,
+                        false => Made::Done,
+                    };
+                }
+                ENLARGED / longest as f64
+            }
+        }.min(1.0);
+    }
+    let all = loop {
+        let matrix = to(0.0, 0.0, by);
+        let all = paint::bounds(&matrix, &area);
+        if all.is_empty() { return Made::Nothing; }
+        if price(&costs, &matrix, all) <= ONCE { break all; }
+        if all.x1 - all.x0 <= 16 && all.y1 - all.y0 <= 16 { return Made::Nothing; }
+        by *= 0.5;
+    };
+    let (w, h) = (all.x1 - all.x0, all.y1 - all.y0);
+    let error = match Surface::storage(w as usize, h as usize, Format::BGRA_PREMULTIPLIED) {
+        Ok(mut s) => {
+            s.batch(|s| put(s, to(-all.x0 as f64, -all.y0 as f64, by), Box64 { x0: 0, y0: 0, x1: w, y1: h }));
+            match s.error() {
+                None => return Made::Kept(Drawn { picture: Arc::new(s), left: all.x0, top: all.y0, by }),
+                error => error,
+            }
+        }
+        Err(SurfaceError::Device(e)) => Some(e),
+        Err(_) => None,
+    };
+    match error.filter(|e| device::lost(*e)) {
+        Some(e) => { fb.fail(e); Made::Lost }
+        None => Made::Nothing,
+    }
+}
+
+/// What a step takes: of each pixel in a box of the font's units, or of all there are, so much, and so much besides.
+type Cost = (Option<Area>, u64, u64);
+fn cost(act: &Act) -> Cost {
+    let (path, each, besides) = match act {
+        Act::Fill { path, paint: Paint::Color(_), .. } => (path.as_ref(), 1, DRAW),
+        Act::Fill { path, paint: Paint::Radial { from, to, .. }, .. } if from.0 != to.0 => (path.as_ref(), RINGS as u64 + 6, 2 * GROUP + RINGS as u64 * DRAW),
+        Act::Fill { path: None, .. } => (None, 1, DRAW),
+        Act::Fill { path, .. } => (path.as_ref(), 5, 2 * GROUP),
+        Act::Begin => (None, 2, GROUP),
+        Act::End(_) => (None, 0, 0),
+        // The mask is as large as the glyph, whatever the path is.
+        Act::Keep(path) => return (None, 2, GROUP + STEP * path.steps.len() as u64),
+    };
+    // Each step is a line at least.
+    if path.is_some_and(|p| p.steps.len() > libfont::outline::MAX_SEGMENTS) { return (None, 0, u64::MAX); }
+    (path.map(around), each, besides + STEP * path.map_or(0, |p| p.steps.len() as u64))
+}
+fn price(costs: &[Cost], matrix: &Matrix, within: Box64) -> u64 {
+    costs.iter().fold(0, |all, (area, each, besides)| {
+        let b = area.map_or(within, |a| paint::bounds(matrix, &a).intersect(&within));
+        all.saturating_add(((b.x1 - b.x0) * (b.y1 - b.y0)) as u64 * each).saturating_add(*besides)
+    })
+}
+/// The box of a path's points.
+fn around(path: &Path) -> Area {
+    use libfont::path::Step;
+    let (mut a, mut b) = ([f32::INFINITY; 2], [f32::NEG_INFINITY; 2]);
+    let mut add = |p: &[f32; 2]| for i in 0..2 { (a[i], b[i]) = (a[i].min(p[i]), b[i].max(p[i])); };
+    for step in &path.steps {
+        match step {
+            Step::Move(p) | Step::Line(p) => add(p),
+            Step::Quad(p, q) => { add(p); add(q) }
+            Step::Cubic(p, q, r) => { add(p); add(q); add(r) }
+            Step::Close => {}
+        }
+    }
+    if a[0] <= b[0] && a[1] <= b[1] { Area::new(a[0], a[1], b[0] - a[0], b[1] - a[1]) } else { Area::default() }
+}
+/// The mode of each group, which its end says, in the order in which they begin. `None` where they are too deep in each other.
+fn modes(acts: &[Act]) -> Option<Vec<Style>> {
+    let (mut all, mut open) = (Vec::new(), Vec::new());
+    for act in acts {
+        match act {
+            Act::Begin => { open.push(all.len()); all.push(Style::PLAIN); }
+            Act::End(mode) => if let Some(at) = open.pop() { all[at] = Style::blend(*mode) },
+            _ => {}
+        }
+        if open.len() > GROUP_DEPTH as usize { return None; }
+    }
+    Some(all)
+}
+
+fn keep(key: Key, what: Option<Drawn>) {
     let mut held = CACHE.hold(device::pid(), |_| None);
     let Some(cache) = held.as_mut() else { return };
-    let more = what.as_ref().map_or(0, |w| size(&w.0));
+    let more = what.as_ref().map_or(0, |w| size(&w.picture));
     // Those that were not drawn for the longest time go, a quarter at once, so that this is done seldom.
     if cache.bytes + more > HELD || cache.all.len() >= 1 << 16 {
         let mut ages: Vec<u64> = cache.all.values().map(|k| k.as_ref().map_or(0, |k| k.used)).collect();
         ages.sort_unstable();
         let old = ages[ages.len() / 4];
         cache.all.retain(|_, k| k.as_ref().is_some_and(|k| k.used > old));
-        cache.bytes = cache.all.values().flatten().map(|k| size(&k.picture)).sum();
+        cache.bytes = cache.all.values().flatten().map(|k| size(&k.it.picture)).sum();
     }
     cache.bytes += more;
     let used = cache.clock;
-    cache.all.insert(key, what.map(|(picture, left, top)| Kept { picture, left, top, used }));
+    cache.all.insert(key, what.map(|it| Kept { it, used }));
 }
 
 fn rect(b: &Box64) -> Rect {
@@ -149,23 +265,14 @@ fn rgba(c: libfont::color::Color) -> Rgba {
     Rgba::new(c[0], c[1], c[2], c[3])
 }
 
-/// Draw steps up to the end of their group, and say in which mode that is put down.
-fn steps(fb: &mut Surface, acts: &mut core::slice::Iter<'_, Act>, within: Box64) {
+/// Draw steps up to the end of their group. `modes` has those of the groups that are still to come.
+fn steps(fb: &mut Surface, acts: &mut core::slice::Iter<'_, Act>, modes: &mut core::slice::Iter<'_, Style>, within: Box64) {
     while let Some(act) = acts.next() {
         match act {
             Act::Fill { path, paint, matrix } => filled(fb, path.as_ref(), paint, matrix, within),
             Act::Begin => {
-                // The mode is known only at the end, so it is looked for first.
-                let (mut depth, mut style) = (0u32, Style::PLAIN);
-                for a in acts.clone() {
-                    match a {
-                        Act::Begin => depth += 1,
-                        Act::End(mode) if depth == 0 => { style = Style::blend(*mode); break; }
-                        Act::End(_) => depth -= 1,
-                        _ => {}
-                    }
-                }
-                fb.isolated(rect(&within), style, &[], |layer| steps(layer, acts, within));
+                let style = modes.next().copied().unwrap_or_default();
+                fb.isolated(rect(&within), style, &[], |layer| steps(layer, acts, modes, within));
             }
             Act::End(_) => return,
             Act::Keep(path) => fb.isolated(rect(&within), Style::blend(mode::KEEP), &[], |mask| fill_path(mask, path, Rule::NonZero, Rgba::new(0, 0, 0, 255).into(), Style::PLAIN)),
@@ -181,6 +288,9 @@ fn filled(fb: &mut Surface, path: Option<&Path>, what: &Paint, matrix: &[f32; 6]
     let [a, b, c, d, e, f] = matrix.map(f64::from);
     let own = Matrix([a, d, b, e, c, f]);
     let all = fb.matrix().with(&own);
+    // Nothing is drawn beyond the path.
+    let within = path.map_or(within, |p| paint::bounds(&fb.matrix(), &around(p)).intersect(&within));
+    if within.is_empty() { return; }
     let (Some(back), Some(inverse)) = (all.inverse(), own.inverse()) else { return };
     // All that is to be seen, in the units of the paint.
     let corners = [(within.x0, within.y0), (within.x1, within.y0), (within.x1, within.y1), (within.x0, within.y1)].map(|(x, y)| back.apply(x as f64, y as f64));

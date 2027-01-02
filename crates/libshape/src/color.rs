@@ -4,10 +4,10 @@
 use alloc::vec::Vec;
 
 use libfont::color::{mode, Act, Color, Colored, Extend, Paint, Stop};
-use libfont::path::{Outlines, Path, Step};
+use libfont::path::{Path, Step};
 
-use crate::data::{search, Data};
-use crate::face::Face;
+use crate::data::{search, within, Budget, Data, Num};
+use crate::face::{Face, COLORED};
 use crate::vary;
 
 /// How deep a graph may go, the steps that a glyph may have, and its stops.
@@ -34,7 +34,7 @@ fn turn(turns: f32) -> (f32, f32) {
         let t = if t > 0.25 { 0.5 - t } else if t < -0.25 { -0.5 - t } else { t };
         let x = t * core::f64::consts::TAU;
         let (y, mut term, mut sum) = (x * x, x, x);
-        for n in 1..9 {
+        for n in 1..9 { // eight turns
             term *= -y / f64::from((2 * n) * (2 * n + 1));
             sum += term;
         }
@@ -46,7 +46,7 @@ fn turn(turns: f32) -> (f32, f32) {
 impl Face {
     /// How many palettes of colors the font has.
     pub fn palettes(&self) -> u16 {
-        self.table(b"CPAL").u16(4).unwrap_or(0)
+        self.table(b"CPAL", &Budget::new(1)).u16(4).unwrap_or(0)
     }
     /// The same font with another of its palettes.
     pub fn with_palette(&self, palette: u16) -> Self {
@@ -55,15 +55,15 @@ impl Face {
         other.palette = palette.min(self.palettes().saturating_sub(1));
         other
     }
-    fn palette_color(&self, entry: u16, alpha: f32, ink: Color) -> Color {
+    fn palette_color(&self, budget: &Budget, entry: u16, alpha: f32, ink: Color) -> Color {
         let find = || {
-            let d = self.table(b"CPAL");
+            let d = self.table(b"CPAL", budget);
             if entry >= d.u16(2)? {
                 return None;
             }
-            let at = usize::from(d.u16(12 + usize::from(self.palette) * 2)?) + usize::from(entry);
-            let c = d.link32(8)?.part(at * 4, 4)?.0;
-            Some([c[2], c[1], c[0], c[3]])
+            let at = d.n16(Num::from(self.palette) * 2 + 12)? + entry;
+            let [b, g, r, a] = d.link32(8)?.tag(at * 4)?;
+            Some([r, g, b, a])
         };
         let mut c = if entry == INK { ink } else { find().unwrap_or([0; 4]) };
         c[3] = (f32::from(c[3]) * alpha.clamp(0.0, 1.0) + 0.5) as u8;
@@ -72,15 +72,16 @@ impl Face {
 
     /// Whether any glyph of the font may have colors of its own.
     pub fn is_colored(&self) -> bool {
-        [b"COLR", b"sbix", b"CBDT"].iter().any(|t| self.has(t))
+        [b"COLR", b"sbix", b"CBDT"].iter().any(|t| self.has(t)) // three turns
     }
     /// A glyph's colors, where it has them: `ink` is the color of the text, and `pixels` how large an em is drawn.
     pub(crate) fn colored(&self, glyph: u16, pixels: f32, ink: Color) -> Option<Colored<'_>> {
-        self.layers(glyph, ink).or_else(|| self.standard_picture(glyph, pixels)).or_else(|| self.strike_picture(glyph, pixels))
+        let budget = Budget::new(COLORED);
+        self.layers(&budget, glyph, ink).or_else(|| self.standard_picture(&budget, glyph, pixels)).or_else(|| self.strike_picture(&budget, glyph, pixels))
     }
 
-    fn layers(&self, glyph: u16, ink: Color) -> Option<Colored<'_>> {
-        let d = self.table(b"COLR");
+    fn layers(&self, budget: &Budget, glyph: u16, ink: Color) -> Option<Colored<'_>> {
+        let d = self.table(b"COLR", budget);
         let mut work = Work { face: self, d, ink, acts: Vec::new(), fills: 0, whole: None };
         // A graph goes before layers.
         if d.u16(0)? >= 1 {
@@ -97,27 +98,28 @@ impl Face {
             }
         }
         let bases = d.link32(4)?;
-        let i = search(d.u16(2)?.into(), |i| Some(bases.u16(i * 6)?.cmp(&glyph)))?;
-        let (first, count) = (usize::from(bases.u16(i * 6 + 2)?), usize::from(bases.u16(i * 6 + 4)?));
+        let i = search(d.n16(2)?, |i| Some(bases.u16(i * 6)?.cmp(&glyph)))?;
+        let (first, count) = (bases.n16(i * 6 + 2)?, bases.n16(i * 6 + 4)?);
         let layers = d.link32(8)?;
-        for k in first..(first + count).min(d.u16(12)?.into()).min(first + ACTS) {
+        let all = d.n16(12)?;
+        for k in budget.count(count.min(ACTS)).map(|k| first + k).take_while(|&k| k < all) {
             let (Some(path), Some(entry)) = (work.outline(layers.u16(k * 4)?, &SAME), layers.u16(k * 4 + 2)) else { continue };
-            work.fill(Some(path), Paint::Color(self.palette_color(entry, 1.0, ink)), SAME);
+            work.fill(Some(path), Paint::Color(self.palette_color(budget, entry, 1.0, ink)), SAME);
         }
         let whole = work.whole.unwrap_or([0.0; 4]);
         Some(Colored::Acts(work.acts, whole))
     }
 
     /// A picture of `sbix`: of the smallest size that is large enough, or else of the largest.
-    fn standard_picture(&self, glyph: u16, pixels: f32) -> Option<Colored<'_>> {
-        let d = self.table(b"sbix");
-        let count = d.u32(4)?.min(256) as usize;
+    fn standard_picture(&self, budget: &Budget, glyph: u16, pixels: f32) -> Option<Colored<'_>> {
+        let d = self.table(b"sbix", budget);
+        let count = d.n32(4)?.min(256);
         let mut best = None;
-        for i in 0..count {
+        for i in budget.count(count) {
             let Some(strike) = d.link32(8 + i * 4) else { continue };
             let Some(size) = strike.u16(0).map(f32::from).filter(|&s| s > 0.0) else { continue };
             let read = |g: u16| {
-                let (from, to) = (strike.u32(4 + usize::from(g) * 4)? as usize, strike.u32(8 + usize::from(g) * 4)? as usize);
+                let (from, to) = (strike.n32(Num::from(g) * 4 + 4)?, strike.n32(Num::from(g) * 4 + 8)?);
                 strike.part(from, to.checked_sub(from)?).filter(|p| p.len() > 8)
             };
             let Some(mut picture) = read(glyph) else { continue };
@@ -135,47 +137,47 @@ impl Face {
         let (size, picture) = best?;
         let scale = self.units() / size;
         // The place of a picture is from the corner of the glyph's box where it has an outline.
-        let corner = self.bounds(glyph).map_or([0.0; 2], |b| [b[0], b[1]]);
+        let corner = self.bounds_by(glyph, budget).map_or([0.0; 2], |b| [b[0], b[1]]);
         let (x, y) = (f32::from(picture.i16(0)?), f32::from(picture.i16(2)?));
-        Some(Colored::Picture { png: picture.from(8)?.0, left: corner[0] + x * scale, bottom: corner[1] + y * scale, scale })
+        Some(Colored::Picture { png: within(self.bytes(), picture.from(8)?.bytes())?, left: corner[0] + x * scale, bottom: corner[1] + y * scale, scale })
     }
 
     /// A picture of `CBDT`, which `CBLC` finds.
-    fn strike_picture(&self, glyph: u16, pixels: f32) -> Option<Colored<'_>> {
-        let (list, data) = (self.table(b"CBLC"), self.table(b"CBDT"));
+    fn strike_picture(&self, budget: &Budget, glyph: u16, pixels: f32) -> Option<Colored<'_>> {
+        let (list, data) = (self.table(b"CBLC", budget), self.table(b"CBDT", budget));
         let mut best: Option<(f32, Colored<'_>)> = None;
-        for i in 0..list.u32(4)?.min(256) as usize {
+        for i in budget.count(list.n32(4)?.min(256)) {
             let Some(size) = list.part(8 + i * 48, 48) else { break };
             let Some(ppem) = size.u8(45).filter(|&p| p > 0) else { continue };
             if best.as_ref().is_some_and(|b| !better(ppem.into(), b.0, pixels)) {
                 continue;
             }
             let find = || {
-                let tables = list.from(size.u32(0)? as usize)?;
+                let tables = list.from(size.n32(0)?)?;
                 let scale = self.units() / f32::from(ppem);
-                let k = (0..size.u32(8)?.min(65_535) as usize).find(|k| tables.u16(k * 8).zip(tables.u16(k * 8 + 2)).is_some_and(|(a, b)| (a..=b).contains(&glyph)))?;
-                let (first, sub) = (tables.u16(k * 8)?, tables.from(tables.u32(k * 8 + 4)? as usize)?);
-                let n = usize::from(glyph - first);
-                let (format, image, base) = (sub.u16(0)?, sub.u16(2)?, sub.u32(4)? as usize);
+                let k = budget.count(size.n32(8)?).find(|&k| tables.u16(k * 8).zip(tables.u16(k * 8 + 2)).is_some_and(|(a, b)| (a..=b).contains(&glyph)))?;
+                let (first, sub) = (tables.u16(k * 8)?, tables.from(tables.n32(k * 8 + 4)?)?);
+                let n = Num::from(glyph) - first;
+                let (format, image, base) = (sub.u16(0)?, sub.u16(2)?, sub.n32(4)?);
                 // For the formats that give all glyphs one size `metrics` is where that of the table is.
                 let (at, metrics) = match format {
-                    1 => (sub.u32(8 + n * 4)?, None),
-                    2 => (sub.u32(8)?.checked_mul(n as u32)?, sub.from(12)),
-                    3 => (sub.u16(8 + n * 2)?.into(), None),
+                    1 => (sub.n32(8 + n * 4)?, None),
+                    2 => (sub.n32(8)? * n, sub.from(12)),
+                    3 => (sub.n16(8 + n * 2)?, None),
                     4 => {
-                        let i = search(sub.u32(8)? as usize, |i| Some(sub.u16(12 + i * 4)?.cmp(&glyph)))?;
-                        (sub.u16(14 + i * 4)?.into(), None)
+                        let i = search(sub.n32(8)?, |i| Some(sub.u16(12 + i * 4)?.cmp(&glyph)))?;
+                        (sub.n16(14 + i * 4)?, None)
                     }
                     5 => {
-                        let i = search(sub.u32(20)? as usize, |i| Some(sub.u16(24 + i * 2)?.cmp(&glyph)))?;
-                        (sub.u32(8)?.checked_mul(i as u32)?, sub.from(12))
+                        let i = search(sub.n32(20)?, |i| Some(sub.u16(24 + i * 2)?.cmp(&glyph)))?;
+                        (sub.n32(8)? * i, sub.from(12))
                     }
                     _ => return None,
                 };
-                let d = data.from(base.checked_add(at as usize)?)?;
+                let d = data.from(base + at)?;
                 let (metrics, skip) = match image { 17 => (d, 5), 18 => (d, 8), 19 => (metrics?, 0), _ => return None };
                 let (height, x, y) = (f32::from(metrics.u8(0)?), f32::from(metrics.i8(2)?), f32::from(metrics.i8(3)?));
-                let png = d.part(skip + 4, d.u32(skip)? as usize)?.0;
+                let png = within(self.bytes(), d.part(skip + 4, d.n32(skip)?)?.bytes())?;
                 Some(Colored::Picture { png, left: x * scale, bottom: (y - height) * scale, scale })
             };
             if let Some(found) = find() {
@@ -217,16 +219,16 @@ impl Numbers<'_> {
         };
         if self.face.place().is_empty() { 0.0 } else { find().unwrap_or(0.0) }
     }
-    fn units(&self, at: usize, k: u32) -> Option<f32> {
+    fn units(&self, at: impl Into<Num>, k: u32) -> Option<f32> {
         Some(f32::from(self.d.i16(at)?) + self.by(k))
     }
-    fn size(&self, at: usize, k: u32) -> Option<f32> {
+    fn size(&self, at: impl Into<Num>, k: u32) -> Option<f32> {
         Some((f32::from(self.d.u16(at)?) + self.by(k)).max(0.0))
     }
-    fn part(&self, at: usize, k: u32) -> Option<f32> {
+    fn part(&self, at: impl Into<Num>, k: u32) -> Option<f32> {
         Some(self.d.f2dot14(at)? + self.by(k) / 16384.0)
     }
-    fn fixed(&self, at: usize, k: u32) -> Option<f32> {
+    fn fixed(&self, at: impl Into<Num>, k: u32) -> Option<f32> {
         Some(self.d.fixed(at)? + self.by(k) / 65536.0)
     }
 }
@@ -235,16 +237,16 @@ impl<'a> Work<'a> {
     /// The paint of a glyph.
     fn base(&self, glyph: u16) -> Option<Data<'a>> {
         let list = self.d.link32(14)?;
-        let i = search(list.u32(0)? as usize, |i| Some(list.u16(4 + i * 6)?.cmp(&glyph)))?;
+        let i = search(list.n32(0)?, |i| Some(list.u16(4 + i * 6)?.cmp(&glyph)))?;
         list.link32(6 + i * 6)
     }
     fn clip(&self, glyph: u16) -> Option<[f32; 4]> {
         let list = self.d.link32(22)?;
-        let i = search(list.u32(1)? as usize, |i| {
+        let i = search(list.n32(1)?, |i| {
             let (a, b) = (list.u16(5 + i * 7)?, list.u16(7 + i * 7)?);
             Some(if glyph < a { core::cmp::Ordering::Greater } else if glyph > b { core::cmp::Ordering::Less } else { core::cmp::Ordering::Equal })
         })?;
-        let d = list.from(list.u24(9 + i * 7)? as usize)?;
+        let d = list.from(list.n24(9 + i * 7)?)?;
         let n = self.numbers(d, if d.u8(0)? == 2 { d.u32(9) } else { None });
         Some([n.units(1, 0)?, n.units(3, 1)?, n.units(5, 2)?, n.units(7, 3)?])
     }
@@ -253,7 +255,8 @@ impl<'a> Work<'a> {
     }
     fn outline(&self, glyph: u16, matrix: &Matrix) -> Option<Path> {
         let mut path = Path::new();
-        self.face.outline(glyph.into(), &mut path).ok()?;
+        self.face.draw(glyph, self.d.budget(), &mut path).ok()?;
+        self.d.budget().spend(2 * path.steps.len())?;
         path.transform(matrix);
         Some(path)
     }
@@ -271,7 +274,7 @@ impl<'a> Work<'a> {
         Some(())
     }
     fn fill(&mut self, path: Option<Path>, paint: Paint, matrix: Matrix) -> Option<()> {
-        for step in path.iter().flat_map(|p| &p.steps) {
+        for step in path.iter().flat_map(|p| &p.steps) { // paid above
             let mut add = |p: [f32; 2]| {
                 let b = self.whole.get_or_insert([p[0], p[1], p[0], p[1]]);
                 *b = [b[0].min(p[0]), b[1].min(p[1]), b[2].max(p[0]), b[3].max(p[1])];
@@ -291,10 +294,10 @@ impl<'a> Work<'a> {
         let extend = match d.u8(0)? { 1 => Extend::Repeat, 2 => Extend::Reflect, _ => Extend::Pad };
         let size = if varied { 10 } else { 6 };
         let mut stops = Vec::new();
-        for i in 0..usize::from(d.u16(1)?).min(STOPS) {
+        for i in d.budget().count(d.n16(1)?.min(STOPS)) {
             let s = d.part(3 + i * size, size)?;
             let n = self.numbers(s, if varied { s.u32(6) } else { None });
-            stops.push(Stop { at: n.part(0, 0)?, color: self.face.palette_color(s.u16(2)?, n.part(4, 1)?, self.ink) });
+            stops.push(Stop { at: n.part(0, 0)?, color: self.face.palette_color(d.budget(), s.u16(2)?, n.part(4, 1)?, self.ink) });
         }
         stops.sort_by(|a, b| a.at.total_cmp(&b.at));
         (!stops.is_empty()).then_some((stops, extend))
@@ -307,12 +310,12 @@ impl<'a> Work<'a> {
         let after = match format { 2 | 3 => 5, 4..=7 => 16, 8 | 9 => 12, _ => return None };
         let n = self.numbers(d, if varied { d.u32(after) } else { None });
         if format < 4 {
-            return Some(Some(Paint::Color(self.face.palette_color(d.u16(1)?, n.part(3, 0)?, self.ink))));
+            return Some(Some(Paint::Color(self.face.palette_color(d.budget(), d.u16(1)?, n.part(3, 0)?, self.ink))));
         }
-        let (stops, extend) = self.line(d.from(d.u24(1)? as usize)?, varied)?;
+        let (stops, extend) = self.line(d.from(d.n24(1)?)?, varied)?;
         Some(Some(match format {
             4 | 5 => {
-                let p: Vec<f32> = (0..6).map(|i| n.units(4 + i * 2, i as u32)).collect::<Option<_>>()?;
+                let p: Vec<f32> = (0..6).map(|i| n.units(4 + i * 2, i as u32)).collect::<Option<_>>()?; // six turns
                 let (along, across) = ([p[2] - p[0], p[3] - p[1]], [p[4] - p[0], p[5] - p[1]]);
                 // The colors do not change along the line from the first point to the third.
                 let length = across[0] * across[0] + across[1] * across[1];
@@ -332,7 +335,9 @@ impl<'a> Work<'a> {
             _ => {
                 let (from, to) = ((n.part(8, 2)? + 1.0) / 2.0, (n.part(10, 3)? + 1.0) / 2.0);
                 let mut stops = stops;
-                for s in &mut stops { s.at = from + s.at * (to - from); }
+                for s in &mut stops { // STOPS at most
+                    s.at = from + s.at * (to - from);
+                }
                 if to < from { stops.reverse(); }
                 Paint::Sweep { center: [n.units(4, 0)?, n.units(6, 1)?], stops, extend }
             }
@@ -342,11 +347,11 @@ impl<'a> Work<'a> {
     /// The matrix of a table that has one, and the paint that it is for.
     fn moved(&self, d: Data<'a>) -> Option<(Matrix, Data<'a>)> {
         let format = d.u8(0)?;
-        let under = d.from(d.u24(1)? as usize)?;
+        let under = d.from(d.n24(1)?)?;
         if let 12 | 13 = format {
-            let m = d.from(d.u24(4)? as usize)?;
+            let m = d.from(d.n24(4)?)?;
             let n = self.numbers(m, if format == 13 { m.u32(24) } else { None });
-            let v: Vec<f32> = (0..6).map(|i| n.fixed(i * 4, i as u32)).collect::<Option<_>>()?;
+            let v: Vec<f32> = (0..6).map(|i| n.fixed(i * 4, i as u32)).collect::<Option<_>>()?; // six turns
             return Some(([v[0], v[2], v[4], v[1], v[3], v[5]], under));
         }
         // The numbers before the center, and whether there is one.
@@ -382,9 +387,9 @@ impl<'a> Work<'a> {
             1 => {
                 let layers = self.d.link32(18)?;
                 let first = d.u32(2)?;
-                for i in 0..u32::from(d.u8(1)?) {
-                    let k = first.checked_add(i).filter(|&k| layers.u32(0).is_some_and(|n| k < n))?;
-                    self.paint(layers.link32(4 + k as usize * 4)?, matrix, depth)?;
+                for i in d.budget().count(d.u8(1)?) {
+                    let k = Some(i + first).filter(|&k| layers.n32(0).is_some_and(|n| k < n))?;
+                    self.paint(layers.link32(4 + k * 4)?, matrix, depth)?;
                 }
             }
             2..=9 => if let Some(paint) = self.plain(d)? {
@@ -392,10 +397,10 @@ impl<'a> Work<'a> {
             }
             10 => {
                 let path = self.outline(d.u16(4)?, matrix)?;
-                let (mut under, mut inner) = (d.from(d.u24(1)? as usize)?, *matrix);
+                let (mut under, mut inner) = (d.from(d.n24(1)?)?, *matrix);
                 // Most of them have only a fill below, perhaps one that is moved.
                 let mut left = depth;
-                while let Some((m, next)) = self.moved(under) {
+                while let Some((m, next)) = self.moved(under) { // DEPTH at most
                     left = left.checked_sub(1)?;
                     (inner, under) = (times(&inner, &m), next);
                 }
@@ -419,7 +424,7 @@ impl<'a> Work<'a> {
                 self.paint(under, &times(matrix, &m), depth)?;
             }
             32 => {
-                let (source, back) = (d.from(d.u24(1)? as usize)?, d.from(d.u24(5)? as usize)?);
+                let (source, back) = (d.from(d.n24(1)?)?, d.from(d.n24(5)?)?);
                 let blend = match d.u8(4)? {
                     0 => return Some(()),
                     1 => return self.paint(source, matrix, depth),

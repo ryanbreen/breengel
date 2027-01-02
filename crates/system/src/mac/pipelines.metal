@@ -345,7 +345,8 @@ static uint3 on_axis(float at, uint low, uint high, bool repeat, bool nearest) {
     uint part = nearest ? 0 : uint((at - whole) * 256.0f);
     int first = int(whole), last = int(high - low) - 1;
     if (repeat) {
-        first = min(first, last);
+        // Half a texel before the first is the last one, and so is what rounding leaves at the end.
+        first = first < 0 ? last : min(first, last);
         return uint3(low + uint(first), low + (first == last ? 0 : uint(first) + 1), part);
     }
     return uint3(low + uint(clamp(first, 0, last)), low + uint(clamp(first + 1, 0, last)), part);
