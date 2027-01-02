@@ -186,7 +186,7 @@ pub fn shadow(fb: &mut Surface, area: Area, corners: Corners, sigma: f32, color:
     if sigma.is_nan() || sigma < LEAST_BLUR {
         return filled(fb, Shape { area, corners, hole }, Fill::Color(color), Style::PLAIN);
     }
-    let around = area.grown(REACH * sigma.min(FAR) + 1.0);
+    let around = area.grown(REACH * sigma.min(MOST_BLUR) + 1.0);
     shade(fb, Shape { area: around, corners: Corners::SQUARE, hole }, area, corners, sigma, color, 0);
 }
 
@@ -203,6 +203,8 @@ pub fn inner_shadow(fb: &mut Surface, area: Area, corners: Corners, hole: (Area,
 }
 /// Below this a Gaussian is no wider than the edge of a shape.
 const LEAST_BLUR: f32 = 0.2;
+/// Above this it is the same everywhere on a screen, and a stream has no smaller number for it.
+const MOST_BLUR: f32 = 46_340.0;
 /// So many sigmas away nothing of a shadow is left.
 const REACH: f32 = 3.0;
 
@@ -215,7 +217,7 @@ fn shade(fb: &mut Surface, shape: Shape, area: Area, corners: Corners, sigma: f3
     let center = [area.x + area.w / 2.0, area.y + area.h / 2.0];
     let [xx, xy, x0, yx, yy, y0] = made.local;
     made.matrix([xx, xy, x0 - f64::from(center[0]), yx, yy, y0 - f64::from(center[1])]);
-    let k = 1.0 / (sigma.min(FAR) * core::f32::consts::SQRT_2);
+    let k = 1.0 / (sigma.min(MOST_BLUR) * core::f32::consts::SQRT_2);
     for (at, v) in [area.w / 2.0, area.h / 2.0, if radius < TINY { 0.0 } else { radius }, k].into_iter().enumerate() {
         made.block[b::FROM + at] = v.to_bits();
     }
@@ -361,7 +363,7 @@ fn filled(fb: &mut Surface, shape: Shape, fill: Fill<'_>, style: Style) {
         }
     }
     if let Fill::Picture { source, from, to, smooth, repeat } = fill {
-        return pictured(fb, shape, source, from, to, smooth, repeat, style);
+        return pictured(fb, shape, Has { source, size: [source.width(), source.height()], edges: false }, from, to, smooth, repeat, style);
     }
     let Some(mut made) = begin(fb, &shape, style) else { return };
     if let (Fill::Color(Rgba { a: 255, .. }), Style::PLAIN, None, true) = (fill, style, shape.hole, fb.matrix().is_level()) {
@@ -453,8 +455,22 @@ fn spread_rings(fb: &mut Surface, shape: Shape, center: [f32; 2], radii: [f32; 2
 }
 
 #[allow(clippy::too_many_arguments)]
-fn pictured(fb: &mut Surface, shape: Shape, source: &dyn Source, from: Area, to: Area, smooth: bool, repeat: bool, style: Style) {
+/// A picture, how much of it from its left top corner counts, and whether the pixels of its edge are seen beyond it. They
+/// stay as they are then when it is shrunk.
+#[derive(Clone, Copy)]
+struct Has<'a> {
+    source: &'a dyn Source,
+    size: [usize; 2],
+    edges: bool,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn pictured(fb: &mut Surface, shape: Shape, has: Has, from: Area, to: Area, smooth: bool, repeat: bool, style: Style) {
+    let Has { source, size: [width, height], .. } = has;
     if !from.good() || !to.good() { return; }
+    let whole = from;
+    let (from, to) = had(has.size, from, to);
+    let edges = !repeat && (has.edges || from != whole);
     let Some(mut made) = begin(fb, &shape, style) else { return };
     let [xx, xy, x0, yx, yy, y0] = made.local;
     let (sx, sy) = (f64::from(from.w) / f64::from(to.w), f64::from(from.h) / f64::from(to.h));
@@ -466,16 +482,23 @@ fn pictured(fb: &mut Surface, shape: Shape, source: &dyn Source, from: Area, to:
     if smooth && many > MOST && (from.w > 1.0 || from.h > 1.0) {
         // So small that a pixel has more texels than a command reads: shrink it before, each time to a fifth or less.
         let by = ceil(many / 4.0).min(MOST);
+        // Around what goes on at its edge there is a pixel more, of nothing but that.
+        let more = |at_edge: bool| if edges && at_edge { by as f32 } else { 0.0 };
+        let [left, top] = [more(from.x <= 0.0), more(from.y <= 0.0)];
+        let [right, bottom] = [more(from.x + from.w >= width as f32), more(from.y + from.h >= height as f32)];
+        let wide = Area::new(from.x - left, from.y - top, from.w + left + right, from.h + top + bottom);
+        let (tx, ty) = ((1.0 / sx) as f32, (1.0 / sy) as f32);
+        let onto = if edges { Area::new(to.x - left * tx, to.y - top * ty, wide.w * tx, wide.h * ty) } else { to };
         let size = |v: f32| (ceil(f64::from(v) / by) as usize).clamp(1, crate::surface::MAX_DIMENSION);
-        let (w, h) = (size(from.w), size(from.h));
+        let (w, h) = (size(wide.w), size(wide.h));
         match fb.layer(w as i64, h as i64) {
             Ok(Some(mut small)) => {
                 let held = Box64 { x0: 0, y0: 0, x1: w as i64, y1: h as i64 };
                 small.start(Matrix::IDENTITY, held);
                 small.wipe(held);
                 let all = Area::new(0.0, 0.0, w as f32, h as f32);
-                pictured(&mut small, Shape { area: all, corners: Corners::SQUARE, hole: None }, source, from, all, true, false, Style::PLAIN);
-                pictured(fb, shape, &small, all, to, true, repeat, style);
+                pictured(&mut small, Shape { area: all, corners: Corners::SQUARE, hole: None }, has, wide, all, true, false, Style::PLAIN);
+                pictured(fb, shape, Has { source: &small, size: [w, h], edges }, all, onto, true, repeat, style);
                 fb.fail_with(small.error());
                 fb.give_back(small);
                 return;
@@ -490,11 +513,26 @@ fn pictured(fb: &mut Surface, shape: Shape, source: &dyn Source, from: Area, to:
         let first = (floor(f64::from(low)).max(0.0) as u32).min(most as u32 - 1);
         [first, (ceil(f64::from(low) + f64::from(size)).max(0.0) as u32).clamp(first + 1, most as u32)]
     };
-    let ([left, right], [top, bottom]) = (side(from.x, from.w, source.width()), side(from.y, from.h, source.height()));
+    let ([left, right], [top, bottom]) = (side(from.x, from.w, width), side(from.y, from.h, height));
     made.block[b::FROM..b::TAPS].copy_from_slice(&[left, top, right, bottom]);
     made.block[b::TAPS] = if smooth { (ceil(many * 0.75 - 0.01).max(1.0) as u32).min(abi_paint::TAPS) } else { 1 };
     let flags = if repeat { f::REPEAT } else { 0 } | if smooth { 0 } else { f::NEAREST } | if source.format().premultiplied { 0 } else { f::SOLID };
     made.send(fb, s::PICTURE, flags, source.resource());
+}
+
+/// The same scale and place for the part of `from` that a picture of this size has: beyond it there are only the pixels of its edge.
+fn had([width, height]: [usize; 2], from: Area, to: Area) -> (Area, Area) {
+    let side = |low: f32, size: f32, most: usize, at: f32, over: f32| {
+        let most = most as f32;
+        if low >= 0.0 && low + size <= most { return (low, size, at, over); }
+        let (first, end) = (low.max(0.0), (low + size).min(most));
+        let (first, count) = if end - first > 0.0 { (first, end - first) } else { (low.clamp(0.0, most - 1.0), 1.0) };
+        let by = f64::from(over) / f64::from(size);
+        (first, count, (f64::from(at) + (f64::from(first) - f64::from(low)) * by) as f32, (f64::from(count) * by) as f32)
+    };
+    let (x, w, tx, tw) = side(from.x, from.w, width, to.x, to.w);
+    let (y, h, ty, th) = side(from.y, from.h, height, to.y, to.h);
+    (Area::new(x, y, w, h), Area::new(tx, ty, tw, th))
 }
 
 /// What is done to a group before it is put down.

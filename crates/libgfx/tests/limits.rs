@@ -16,6 +16,9 @@ use libgfx::surface::{Format, Rect, Surface};
 const INK: Rgba = Rgba::new(200, 30, 60, 255);
 const SAME: [f32; 6] = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0];
 
+/// One test at a time: they look at what the device holds, and at what is kept.
+static ALONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 fn drawn(w: usize, h: usize, draw: impl FnOnce(&mut Surface)) -> Vec<[u8; 4]> {
     let mut s = Surface::new(w, h, Format::BGRX).unwrap();
     s.batch(|s| { s.clear(Color::rgb(240, 240, 230)); draw(s); });
@@ -31,6 +34,7 @@ fn texture(w: usize, h: usize, at: impl Fn(usize, usize) -> [u8; 4]) -> Texture 
 
 #[test]
 fn a_picture_of_any_size_is_drawn_in_few_steps() {
+    let _alone = ALONE.lock();
     let blue = texture(64, 64, |_, _| [0, 0, 255, 255]);
     for (w, h) in [(0.05, 20.0), (20.0, 0.05), (0.0001, 0.0001), (1e-30, 20.0), (0.9, 0.9)] {
         drawn(32, 32, |s| paint::picture(s, &blue, Area::new(5.0, 5.0, w, h), Style::PLAIN));
@@ -47,6 +51,7 @@ fn a_picture_of_any_size_is_drawn_in_few_steps() {
 
 #[test]
 fn a_picture_that_repeats_has_nothing_of_what_is_beside_it() {
+    let _alone = ALONE.lock();
     // The part that is drawn is blue, and the rest of the texture is red.
     let inner = texture(16, 16, |x, y| if (4..9).contains(&x) && (3..10).contains(&y) { [0, 0, 255, 255] } else { [255, 0, 0, 255] });
     let from = Area::new(4.0, 3.0, 5.0, 7.0);
@@ -65,7 +70,24 @@ fn a_picture_that_repeats_has_nothing_of_what_is_beside_it() {
 }
 
 #[test]
+fn a_part_that_a_picture_does_not_have_costs_nothing() {
+    let _alone = ALONE.lock();
+    let halves = texture(8, 8, |x, _| if x < 4 { [255, 0, 0, 255] } else { [0, 0, 255, 255] });
+    let (before, mut most) = (gpu::counters().resource_bytes, 0);
+    for (from, smooth) in [(Area::new(-2e6, -2e6, 4e6, 4e6), true), (Area::new(-2e6, 2.0, 4e6, 1.0), true), (Area::new(-2e6, -2e6, 4e6, 4e6), false)] {
+        let all = drawn(64, 64, |s| {
+            paint::fill_with(s, Area::new(0.0, 0.0, 64.0, 64.0), Corners::SQUARE, Fill::Picture { source: &halves, from, to: Area::new(0.0, 0.0, 64.0, 64.0), smooth, repeat: false }, Style::PLAIN);
+            most = most.max(gpu::counters().resource_bytes);
+        });
+        // The picture lies in the middle, in much less than a pixel, and its edges go on to both sides.
+        assert!(all.iter().enumerate().all(|(i, p)| i % 64 >= 31 && i % 64 <= 32 || *p == if i % 64 < 32 { [255, 0, 0, 255] } else { [0, 0, 255, 255] }), "{from:?} {smooth} {:?}", &all[28..36]);
+    }
+    assert!(most - before < 4 << 20, "{} KiB", (most - before) >> 10);
+}
+
+#[test]
 fn groups_end_at_a_depth_and_at_some_memory() {
+    let _alone = ALONE.lock();
     fn nest(s: &mut Surface, left: u32, most: &mut u64) {
         *most = (*most).max(gpu::counters().resource_bytes);
         paint::fill(s, Area::new(10.0, 10.0, 30.0, 30.0), Corners::round(4.0), Rgba::new(0, 90, 200, 10), Style::PLAIN);
@@ -96,6 +118,7 @@ fn groups_end_at_a_depth_and_at_some_memory() {
 
 #[test]
 fn a_mask_that_has_no_room_does_not_paint() {
+    let _alone = ALONE.lock();
     let (seen, paper) = ([0, 90, 200, 255], [240, 240, 230, 255]);
     fn nest(s: &mut Surface, left: u32) {
         let all = Rect { x: 0, y: 0, w: 64, h: 64 };
@@ -112,6 +135,7 @@ fn a_mask_that_has_no_room_does_not_paint() {
 
 #[test]
 fn a_layer_shows_nothing_of_the_group_before() {
+    let _alone = ALONE.lock();
     // The pool is filled with one color or another, and then a box of glass lies over the edge of a small group.
     let glass = |before: Rgba| drawn(128, 128, |s| {
         let all = Rect { x: 0, y: 0, w: 128, h: 128 };
@@ -148,6 +172,7 @@ fn stops() -> Vec<Part> { vec![Part { at: 0.0, color: [250, 10, 20, 255] }, Part
 
 #[test]
 fn a_glyph_that_fails_is_left_out_and_not_asked_for_again() {
+    let _alone = ALONE.lock();
     fn color(glyph: u32) -> Option<Colored<'static>> {
         let fill = |path: Path| Act::Fill { path: Some(path), paint: Paint::Color([0, 0, 0, 255]), matrix: SAME };
         let circles = || Paint::Radial { from: ([0.0, 0.0], 5.0), to: ([20.0, 15.0], 300.0), stops: stops(), extend: Extend::Pad };
@@ -189,6 +214,7 @@ fn a_glyph_that_fails_is_left_out_and_not_asked_for_again() {
 
 #[test]
 fn a_costly_glyph_is_drawn_smaller_and_kept() {
+    let _alone = ALONE.lock();
     // Gradients between two circles, one over the other, over all of a large glyph.
     fn color(_: u32) -> Option<Colored<'static>> {
         let paint = || Paint::Radial { from: ([30.0, 30.0], 0.0), to: ([50.0, 50.0], 90.0), stops: stops(), extend: Extend::Pad };
@@ -215,6 +241,7 @@ fn a_costly_glyph_is_drawn_smaller_and_kept() {
 
 #[test]
 fn no_two_fonts_have_one_number() {
+    let _alone = ALONE.lock();
     let bytes = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../../fonts/DejaVuSans.ttf")).unwrap();
     let mut all: Vec<u64> = Vec::new();
     for i in 0..40 {
@@ -232,6 +259,7 @@ fn no_two_fonts_have_one_number() {
 
 #[test]
 fn a_path_and_a_clip_of_any_numbers_are_no_error() {
+    let _alone = ALONE.lock();
     let stops = [Stop { at: 0.0, color: INK }, Stop { at: 1.0, color: Rgba::new(0, 0, 255, 255) }];
     for v in [0.0001f32, 1.0, 1e4, 1e7, 1e20, 1e38, f32::INFINITY, f32::NAN] {
         drawn(64, 64, |s| {
@@ -242,6 +270,10 @@ fn a_path_and_a_clip_of_any_numbers_are_no_error() {
             }
             paint::shadow(s, area, Corners::round(v), v, INK, Some((area, Corners::SQUARE)));
             paint::inner_shadow(s, area, Corners::round(v), (Area::new(1.0, 1.0, v, v), Corners::round(2.0)), v, INK);
+            for (area, v) in [(Area::new(3.0, 3.0, 20.0, 20.0), v), (Area::new(3.0, 3.0, v, 20.0), 2.0)] {
+                paint::shadow(s, area, Corners::round(4.0), v, INK, None);
+                paint::inner_shadow(s, Area::new(0.0, 0.0, 40.0, 40.0), Corners::SQUARE, (area, Corners::round(4.0)), v, INK);
+            }
             s.blur_behind(area, Corners::round(v), v);
             s.push_round_clip(area, Corners::round(v));
             paint::fill(s, Area::new(0.0, 0.0, 64.0, 64.0), Corners::SQUARE, INK, Style::PLAIN);

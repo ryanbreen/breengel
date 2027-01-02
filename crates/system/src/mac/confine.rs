@@ -118,7 +118,7 @@ fn gone(which: i32) -> bool {
 
 /// Give back every right to send to another program. False if one stays.
 fn give_up_ports() -> bool {
-    // SAFETY: each call is made as its header has it. The names of this task, this host, and its threads are the
+    // SAFETY: each call is made as its header has it. The names of this task and of its threads are the
     // ones that the C library goes on using, and no other is kept by anything that still has a use here.
     unsafe {
         let task = mach_task_self_;

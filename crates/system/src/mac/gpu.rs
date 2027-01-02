@@ -1046,7 +1046,10 @@ fn image_create(kind: u32, format: u32, width: u32, height: u32) -> Result<u64, 
         gpu.metal = Some(Metal::new()?);
     }
     let texture = pool(|| gpu.metal.as_ref().expect("made above").texture(format, width, height))?;
-    Ok(gpu.insert(Resource::Image(Image { texture, kind, format, width, height, fresh: true })))
+    let handle = gpu.insert(Resource::Image(Image { texture, kind, format, width, height, fresh: true }));
+    #[cfg(feature = "watch")]
+    watch::note(|| watch::Sent::Image { handle, target: kind == kind::TARGET, format, width, height });
+    Ok(handle)
 }
 
 /// A target, which draws go into, all zeros.
@@ -1069,7 +1072,10 @@ pub fn buffer_create(size: u64) -> Result<u64, i64> {
         gpu.metal = Some(Metal::new()?);
     }
     let (buffer, bytes) = pool(|| gpu.metal.as_ref().expect("made above").shared(size as usize))?;
-    Ok(gpu.insert(Resource::Buffer(Buffer { buffer, bytes, size, used: 0 })))
+    let handle = gpu.insert(Resource::Buffer(Buffer { buffer, bytes, size, used: 0 }));
+    #[cfg(feature = "watch")]
+    watch::note(|| watch::Sent::Buffer { handle, size });
+    Ok(handle)
 }
 
 /// Let go of a resource. The device keeps what it still needs of it.
@@ -1087,6 +1093,8 @@ pub fn resource_destroy(handle: u64) -> i64 {
             Some(Resource::Buffer(buffer)) => buffer.size,
             None => return -EINVAL,
         };
+        #[cfg(feature = "watch")]
+        watch::note(|| watch::Sent::Gone(handle));
         // The open command buffer may be what keeps it.
         gpu.keep(bytes);
         0
@@ -1104,6 +1112,12 @@ pub fn upload(context: u64, resource: u64, rect: [u32; 4], pixels: &[u8], stride
     let result = pool(|| {
         let mut gpu = gpu();
         gpu.upload(context, resource, rect, pixels, stride as usize, source)?;
+        #[cfg(feature = "watch")]
+        watch::note(|| {
+            let row = (rect[2] * abi::upload_source::bytes(source)) as usize;
+            let pixels = pixels.chunks(stride as usize).take(rect[3] as usize).flat_map(|r| &r[..row]).copied().collect();
+            watch::Sent::Upload { resource, rect, pixels, source }
+        });
         let bytes = u64::from(rect[2]) * u64::from(rect[3]) * u64::from(abi::upload_source::bytes(source));
         if purpose == abi::purpose::FIXTURE { gpu.work.uploads_fixture += bytes } else { gpu.work.uploads_image += bytes }
         Ok(())
@@ -1192,10 +1206,40 @@ impl Gpu {
     }
 }
 
+/// All that went to the device, in its order, for a test that computes the same again.
+#[cfg(feature = "watch")]
+pub mod watch {
+    use std::sync::Mutex;
+
+    pub enum Sent {
+        Image { handle: u64, target: bool, format: u32, width: u32, height: u32 },
+        Buffer { handle: u64, size: u64 },
+        /// Rows without anything between them.
+        Upload { resource: u64, rect: [u32; 4], pixels: Vec<u8>, source: u32 },
+        Stream(Vec<u32>),
+        Gone(u64),
+    }
+    static ALL: Mutex<Option<Vec<Sent>>> = Mutex::new(None);
+
+    pub(super) fn note(what: impl FnOnce() -> Sent) {
+        if let Some(all) = &mut *ALL.lock().unwrap() {
+            all.push(what());
+        }
+    }
+    /// What came since the last time. It begins with the first call.
+    pub fn take() -> Vec<Sent> {
+        ALL.lock().unwrap().replace(Vec::new()).unwrap_or_default()
+    }
+}
+
 /// Check `stream` and draw it. A refusal names the command and the reason, and draws nothing.
 pub fn submit(context: u64, stream: &[u32]) -> (i64, Submit) {
     match pool(|| gpu().submit(context, stream)) {
-        Ok(fence) => (0, Submit { fence, ..Submit::default() }),
+        Ok(fence) => {
+            #[cfg(feature = "watch")]
+            watch::note(|| watch::Sent::Stream(stream.to_vec()));
+            (0, Submit { fence, ..Submit::default() })
+        }
         Err((error, refusal)) => (error, Submit { fence: 0, error_index: refusal.index, error: refusal.error }),
     }
 }

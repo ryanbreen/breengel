@@ -1102,7 +1102,7 @@ opacity, mode, and filters, and one that only takes away, as a mask does, is not
 is 0, is not drawn either. A layer never shows what an earlier one left in it, and a blur in a group reads nothing beyond the group.
 
 A blur is a Gaussian within 3 of 255, and beyond a deviation of 4 it is made from a smaller picture, so that its cost does not grow with it.
-`shadow` and `inner_shadow` compute the shadow of one box with no picture between. For unequal corners they take the largest radius for all four.
+`shadow` and `inner_shadow` compute the shadow of one box with no picture between. For unequal corners they take the largest radius for all four, and a sigma over 46,340 pixels counts as that.
 
 Inside a group the 5 x 7 letters and the console's letters (sections 8.1 and 8.2) leave their whole cells opaque, and letters with an edge for each of a
 pixel's three parts have one edge for all three.
