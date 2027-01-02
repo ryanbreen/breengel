@@ -10,10 +10,11 @@ use alloc::vec::Vec;
 
 use bgl::{paint::{self as abi_paint, block as b, flags as f, source as s}, pipeline};
 use breengel_system::gpu;
+use libfont::FontError;
 
 use crate::blit::Source;
 use crate::color::Color;
-use crate::surface::{steps, Box64, Rect, Surface};
+use crate::surface::{pixel, steps, Box64, Rect, Surface};
 use crate::work;
 pub use crate::matrix::Matrix;
 use crate::matrix::{ceil, exp, floor, sqrt};
@@ -240,6 +241,11 @@ impl Made {
             *to = (v.clamp(-16_777_216.0, 16_777_216.0) as f32).to_bits();
         }
     }
+    /// The texels that may be read: `held` of a surface.
+    fn texels(&mut self, from: &Surface, held: Box64) {
+        let [x, y] = from.origin();
+        self.block[b::FROM..b::TAPS].copy_from_slice(&[held.x0 - x, held.y0 - y, held.x1 - x, held.y1 - y].map(|v| v as u32));
+    }
     fn stops(&mut self, stops: &[Stop], repeat: bool) -> Option<[f64; 2]> {
         let stops = &stops[..stops.len().min(abi_paint::STOPS)];
         let (first, last) = (stops.first()?, stops.last()?);
@@ -332,15 +338,13 @@ pub(crate) fn bounds(matrix: &Matrix, area: &Area) -> Box64 {
     let ((x0, x1), (y0, y1)) = (least_and_most(p, 0), least_and_most(p, 1));
     // An edge that turns covers a little of the next pixel too.
     let more = if matrix.is_level() { 0.0 } else { 0.5 };
-    let far = |v: f64| v.clamp(-1e9, 1e9) as i64;
-    Box64 { x0: far(floor(x0 - more + 1e-4)), y0: far(floor(y0 - more + 1e-4)), x1: far(ceil(x1 + more - 1e-4)), y1: far(ceil(y1 + more - 1e-4)) }
+    Box64 { x0: pixel(floor(x0 - more + 1e-4)), y0: pixel(floor(y0 - more + 1e-4)), x1: pixel(ceil(x1 + more - 1e-4)), y1: pixel(ceil(y1 + more - 1e-4)) }
 }
 /// The pixels that are all inside an area, whose sides are level.
 pub(crate) fn within(matrix: &Matrix, area: &Area) -> Box64 {
     let p = corners_of(matrix, area);
     let ((x0, x1), (y0, y1)) = (least_and_most(p, 0), least_and_most(p, 1));
-    let far = |v: f64| v.clamp(-1e9, 1e9) as i64;
-    let b = Box64 { x0: far(ceil(x0)), y0: far(ceil(y0)), x1: far(floor(x1)), y1: far(floor(y1)) };
+    let b = Box64 { x0: pixel(ceil(x0)), y0: pixel(ceil(y0)), x1: pixel(floor(x1)), y1: pixel(floor(y1)) };
     if b.is_empty() { Box64::EMPTY } else { b }
 }
 
@@ -495,15 +499,15 @@ fn pictured(fb: &mut Surface, shape: Shape, has: Has, from: Area, to: Area, smoo
         let onto = if edges { Area::new(to.x - left * tx, to.y - top * ty, wide.w * tx, wide.h * ty) } else { to };
         let size = |v: f32| (ceil(f64::from(v) / by) as usize).clamp(1, crate::surface::MAX_DIMENSION);
         let (w, h) = (size(wide.w), size(wide.h));
-        match fb.layer(w as i64, h as i64) {
+        let held = Box64 { x0: 0, y0: 0, x1: w as i64, y1: h as i64 };
+        match fb.layer(held) {
             Ok(Some(mut small)) => {
-                let held = Box64 { x0: 0, y0: 0, x1: w as i64, y1: h as i64 };
                 small.start(Matrix::IDENTITY, held);
                 small.wipe(held);
                 let all = Area::new(0.0, 0.0, w as f32, h as f32);
                 pictured(&mut small, Shape { area: all, corners: Corners::SQUARE, hole: None }, has, wide, all, true, false, Style::PLAIN);
                 pictured(fb, shape, Has { source: &small, size: [w, h], edges }, all, onto, true, repeat, style);
-                fb.fail_with(small.error());
+                fb.fail_with(small.settle());
                 fb.give_back(small);
                 return;
             }
@@ -548,11 +552,18 @@ pub enum Filter {
     Shadow { x: f32, y: f32, sigma: f32, color: Rgba },
 }
 
+/// Where a group is drawn: in a layer, of which the box is lent to it, or not at all, as nothing of it is to be seen, or groups have
+/// no more room.
+enum Place { Layer(Surface, Box64), Nowhere, Crowded }
+
 impl Surface {
     /// Draw what `draw` draws as one picture, in this surface's own coordinates, and put that down by `style`. Only
-    /// what lies in `bounds`, which are pixels, and in the clip is kept. Clips and the matrix hold inside too. Groups that
-    /// are deeper in each other, or larger together, than `surface::GROUP_DEPTH` and `GROUP_PIXELS` let them be are drawn
-    /// without `style` and `filters`, and so are all of them on a device without paints.
+    /// what lies in `bounds`, which are pixels, and in the clip is kept, and only that takes memory. Clips and the matrix hold inside too.
+    ///
+    /// Groups that are deeper in each other, or larger together, than `surface::GROUP_DEPTH` and `GROUP_PIXELS` let them be have
+    /// no picture of their own, and on a device without paints none has. What is in one is then drawn as it is, without mode and
+    /// filters, where at least half of it would be seen through its opacity and those of such groups around it, and is left out where
+    /// less would be: of the two this is nearer to what each pixel should have. One that only takes away is left out.
     pub fn group<R>(&mut self, bounds: Rect, style: Style, filters: &[Filter], draw: impl FnOnce(&mut Surface) -> R) -> R {
         if style == Style::PLAIN && filters.is_empty() {
             // Drawn together or one by one, it is the same.
@@ -566,57 +577,87 @@ impl Surface {
 
     /// The same where what is drawn does not go on what is here even with a plain style, as when a part is taken away.
     pub(crate) fn isolated<R>(&mut self, bounds: Rect, style: Style, filters: &[Filter], draw: impl FnOnce(&mut Surface) -> R) -> R {
+        let place = self.place(bounds, style, filters).unwrap_or_else(|e| {
+            self.fail(e);
+            Place::Crowded
+        });
+        let through = match place {
+            Place::Layer(mut layer, held) => {
+                let result = draw(&mut layer);
+                self.put_down(layer, held, style, filters);
+                return result;
+            }
+            Place::Nowhere => 0.0,
+            // What only takes away would paint.
+            Place::Crowded if style.blend >= blend::KEEP => 0.0,
+            Place::Crowded => self.through() * f32::from(style.opacity) / 255.0,
+        };
+        self.push_clip(if through >= 0.5 { bounds } else { Rect::new(0, 0, 0, 0) });
+        let before = self.seen_through(through);
+        let result = draw(self);
+        self.seen_through(before);
+        self.pop_clip();
+        result
+    }
+
+    /// The same for what may fail. Nothing of it is put down then, nor where groups have no more room.
+    pub(crate) fn complete(&mut self, bounds: Rect, style: Style, draw: impl FnOnce(&mut Surface) -> Result<(), FontError>) -> Result<(), FontError> {
+        match self.place(bounds, style, &[]) {
+            Ok(Place::Layer(mut layer, held)) => {
+                let done = draw(&mut layer).and_then(|()| layer.settle().map_or(Ok(()), |e| Err(FontError::Device(e))));
+                if done.is_ok() { self.put_down(layer, held, style, &[]) } else { self.give_back(layer) }
+                done
+            }
+            Ok(Place::Nowhere) => Ok(()),
+            Ok(Place::Crowded) => Err(FontError::GlyphTooExpensive),
+            Err(e) => Err(FontError::Device(e)),
+        }
+    }
+
+    /// Where a group is drawn.
+    fn place(&mut self, bounds: Rect, style: Style, filters: &[Filter]) -> Result<Place, i64> {
         let reach = filters.iter().map(|f| match f {
             Filter::Blur(sigma) => REACH * sigma,
             Filter::Shadow { x, y, sigma, .. } => x.abs().max(y.abs()) + REACH * sigma,
         }).fold(0.0f32, |a, b| a + b.max(0.0)).min(4096.0);
         let reach = ceil(reach.into()) as i64;
         let seen = self.clip_box();
-        let all = Box64::of(0, 0, self.width() as i32, self.height() as i32);
+        let all = Box64::wide(0, 0, self.width() as i64, self.height() as i64);
         let wide = Box64 { x0: seen.x0 - reach, y0: seen.y0 - reach, x1: seen.x1 + reach, y1: seen.y1 + reach };
         // What is drawn beyond the clip may come into it by a filter. What is beyond the surface is not known.
         let inside = Box64::of(bounds.x, bounds.y, bounds.w, bounds.h).intersect(&wide).intersect(&all);
         let held = Box64 { x0: inside.x0 - reach, y0: inside.y0 - reach, x1: inside.x1 + reach, y1: inside.y1 + reach }.intersect(&all);
-        // A device without paints draws what is in it one by one, or nothing where little of it would be seen.
-        let least = if gpu::paints() { 1 } else { 128 };
-        let nothing = seen.is_empty() || inside.is_empty() || style.opacity < least || style.blend >= blend::COUNT;
-        let layer = if nothing || !gpu::paints() { None } else {
-            self.layer(held.x1, held.y1).unwrap_or_else(|error| {
-                self.fail(error);
-                None
-            })
-        };
-        let Some(mut layer) = layer else {
-            // What only takes away, and what is not to be seen, is not drawn at all.
-            self.push_clip(if nothing || style.blend >= blend::KEEP { Rect::new(0, 0, 0, 0) } else { bounds });
-            let result = draw(self);
-            self.pop_clip();
-            return result;
-        };
+        if seen.is_empty() || inside.is_empty() || style.opacity == 0 || style.blend >= blend::COUNT { return Ok(Place::Nowhere); }
+        if !gpu::paints() { return Ok(Place::Crowded); }
+        let Some(mut layer) = self.layer(held)? else { return Ok(Place::Crowded) };
         layer.start(self.matrix(), held);
         layer.wipe(held);
         layer.push_clip(Rect { x: inside.x0 as i32, y: inside.y0 as i32, w: (inside.x1 - inside.x0) as i32, h: (inside.y1 - inside.y0) as i32 });
-        let result = draw(&mut layer);
+        Ok(Place::Layer(layer, held))
+    }
+
+    /// The end of a group that has a layer.
+    fn put_down(&mut self, mut layer: Surface, held: Box64, style: Style, filters: &[Filter]) {
         layer.start(Matrix::IDENTITY, held);
         for filter in filters {
             layer = match *filter {
                 Filter::Blur(sigma) => { self.blurred(&mut layer, held, sigma, false); layer }
                 Filter::Shadow { x, y, sigma, color } => {
-                    let Ok(Some(mut below)) = self.layer(held.x1, held.y1) else { continue };
+                    let Ok(Some(mut below)) = self.layer(held) else { continue };
                     below.start(Matrix::IDENTITY, held);
                     below.wipe(held);
                     below.put(&layer, held, [x, y], Style::PLAIN, Some(color));
                     self.blurred(&mut below, held, sigma, false);
                     below.put(&layer, held, [0.0; 2], Style::PLAIN, None);
+                    self.fail_with(layer.settle());
                     self.give_back(layer);
                     below
                 }
             };
         }
         self.put(&layer, held, [0.0; 2], style, None);
-        self.fail_with(layer.error());
+        self.fail_with(layer.settle());
         self.give_back(layer);
-        result
     }
 
     /// Blur what is already in this surface inside a box with round corners, as frosted glass does.
@@ -627,7 +668,7 @@ impl Surface {
         let reach = ceil(f64::from(REACH * sigma.min(1024.0))) as i64;
         // In a group nothing is known beyond the group.
         let held = Box64 { x0: seen.x0 - reach, y0: seen.y0 - reach, x1: seen.x1 + reach, y1: seen.y1 + reach }.intersect(&self.held());
-        let mut layer = match self.layer(held.x1, held.y1) {
+        let mut layer = match self.layer(held) {
             Ok(Some(layer)) => layer,
             Ok(None) => return,
             Err(e) => return self.fail(e),
@@ -637,17 +678,19 @@ impl Surface {
         self.push_round_clip(area, corners);
         self.put(&layer, held, [0.0; 2], Style::PLAIN, None);
         self.pop_clip();
+        self.fail_with(layer.settle());
         self.give_back(layer);
     }
 
     /// Put `held` of a layer down here, moved by some pixels, or as so much of a color. The matrix does not hold.
-    fn put(&mut self, layer: &Surface, held: Box64, by: [f32; 2], style: Style, color: Option<Rgba>) {
+    pub(crate) fn put(&mut self, layer: &Surface, held: Box64, by: [f32; 2], style: Style, color: Option<Rgba>) {
         let kept = self.replace_matrix(Matrix::IDENTITY);
         let area = Area::new(held.x0 as f32 + by[0], held.y0 as f32 + by[1], (held.x1 - held.x0) as f32, (held.y1 - held.y0) as f32);
         let shape = Shape { area, corners: Corners::SQUARE, hole: None };
         if let Some(mut made) = begin(self, &shape, style) {
-            made.matrix([1.0, 0.0, -f64::from(by[0]), 0.0, 1.0, -f64::from(by[1])]);
-            made.block[b::FROM..b::TAPS].copy_from_slice(&[held.x0, held.y0, held.x1, held.y1].map(|v| v as u32));
+            let [x, y] = layer.origin();
+            made.matrix([1.0, 0.0, -f64::from(by[0]) - x as f64, 0.0, 1.0, -f64::from(by[1]) - y as f64]);
+            made.texels(layer, held);
             made.block[b::TAPS] = 1;
             // On whole pixels one texel is enough.
             let whole = by.iter().all(|&v| f64::from(v) == floor(f64::from(v)));
@@ -674,14 +717,14 @@ impl Surface {
         let narrow = sigma / by as f64;
         let weights = gaussian(sqrt((narrow * narrow - if by > 1 { 0.25 } else { 0.0 }).max(0.01)));
         // Where groups have no more room it stays as it is.
-        let mut small_layer = || self.layer(w, h).unwrap_or_else(|e| { self.fail(e); None });
+        let mut small_layer = || self.layer(small).unwrap_or_else(|e| { self.fail(e); None });
         let Some(mut one) = small_layer() else { return self.unblurred(layer, held, here) };
         one.start(Matrix::IDENTITY, small);
         if by == 1 {
             convolve(if here { self } else { layer }, held, &mut one, small, &weights, 0);
             layer.wipe(held);
             convolve(&one, small, layer, held, &weights, f::DOWN);
-            self.fail_with(one.error());
+            self.fail_with(one.settle());
             return self.give_back(one);
         }
         let Some(mut two) = small_layer() else {
@@ -697,7 +740,7 @@ impl Surface {
         convolve(&two, small, &mut one, small, &weights, f::DOWN);
         layer.wipe(held);
         pictured_from(layer, Shape { area: from, corners: Corners::SQUARE, hole: None }, &one, all, from, small);
-        for s in [one, two] { self.fail_with(s.error()); self.give_back(s); }
+        for mut s in [one, two] { self.fail_with(s.settle()); self.give_back(s); }
     }
     /// What `blurred` leaves in the layer where it has no room to blur.
     fn unblurred(&mut self, layer: &mut Surface, held: Box64, here: bool) {
@@ -707,15 +750,16 @@ impl Surface {
     }
 }
 
-/// As `pictured`, smoothly and without a second step, reading no texel outside `inside`.
-fn pictured_from(fb: &mut Surface, shape: Shape, source: &dyn Source, from: Area, to: Area, inside: Box64) {
+/// As `pictured` of a surface, smoothly and without a second step, reading nothing of it outside `inside`.
+fn pictured_from(fb: &mut Surface, shape: Shape, source: &Surface, from: Area, to: Area, inside: Box64) {
     let Some(mut made) = begin(fb, &shape, Style::PLAIN) else { return };
     let (sx, sy) = (f64::from(from.w) / f64::from(to.w), f64::from(from.h) / f64::from(to.h));
-    made.matrix([sx, 0.0, f64::from(from.x) - f64::from(to.x) * sx, 0.0, sy, f64::from(from.y) - f64::from(to.y) * sy]);
-    made.block[b::FROM..b::TAPS].copy_from_slice(&[inside.x0, inside.y0, inside.x1, inside.y1].map(|v| v as u32));
+    let [x, y] = source.origin().map(|v| v as f64);
+    made.matrix([sx, 0.0, f64::from(from.x) - x - f64::from(to.x) * sx, 0.0, sy, f64::from(from.y) - y - f64::from(to.y) * sy]);
+    made.texels(source, inside);
     made.block[b::TAPS] = (ceil(sx / 2.0) as u32).clamp(1, abi_paint::TAPS);
     let solid = if source.format().premultiplied { 0 } else { f::SOLID };
-    made.send(fb, s::PICTURE, solid, source.resource());
+    made.send(fb, s::PICTURE, solid, source.handle());
 }
 
 /// The weights of a Gaussian in 65,536ths: of the middle, and of each step away from it.
@@ -728,14 +772,15 @@ fn gaussian(sigma: f64) -> Vec<u32> {
     weights
 }
 
-/// Blur `there` of a source across, or down, into `here` of a surface, which is as large.
-fn convolve(from: &dyn Source, there: Box64, to: &mut Surface, here: Box64, weights: &[u32], flags: u32) {
+/// Blur `there` of a surface across, or down, into `here` of another, which is as large.
+fn convolve(from: &Surface, there: Box64, to: &mut Surface, here: Box64, weights: &[u32], flags: u32) {
     let area = Area::new(here.x0 as f32, here.y0 as f32, (here.x1 - here.x0) as f32, (here.y1 - here.y0) as f32);
     to.wipe(here);
     let Some(mut made) = begin(to, &Shape { area, corners: Corners::SQUARE, hole: None }, Style::PLAIN) else { return };
-    made.matrix([1.0, 0.0, (there.x0 - here.x0) as f64, 0.0, 1.0, (there.y0 - here.y0) as f64]);
-    made.block[b::FROM..b::TAPS].copy_from_slice(&[there.x0, there.y0, there.x1, there.y1].map(|v| v as u32));
+    let [x, y] = from.origin();
+    made.matrix([1.0, 0.0, (there.x0 - here.x0 - x) as f64, 0.0, 1.0, (there.y0 - here.y0 - y) as f64]);
+    made.texels(from, there);
     made.block[b::COUNT] = weights.len() as u32;
     made.block.extend_from_slice(weights);
-    made.send(to, s::BLUR, flags, from.resource());
+    made.send(to, s::BLUR, flags, from.handle());
 }

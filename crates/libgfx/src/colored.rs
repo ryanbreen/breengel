@@ -1,22 +1,24 @@
 //! Glyphs with colors of their own, as emoji: layers and graphs of paint, and pictures. Each is drawn once for a font, a
 //! size, and a color of the text, and kept as a picture, up to `HELD` bytes of them. What a glyph takes is known before any of
 //! it is drawn: one that wants too much is drawn smaller and then enlarged, and where that is too much still, or anything
-//! fails, it is left to its outline, which is remembered.
+//! in it fails, nothing of it is drawn, and it is left to its outline. `glyphs::broken` says whether that is remembered.
 
 use alloc::collections::BTreeMap;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 
-use breengel_system::slot::Slot;
+use breengel_system::{gpu::abi::errno::ENOMEM, slot::Slot};
 use libfont::color::{mode, Act, Colored, Extend, Paint, Stop as Part};
 use libfont::path::{Outlines, Path};
+use libfont::FontError as Error;
 
 use crate::blit::{Source, Texture};
 use crate::device;
-use crate::glyphs::{fill_path, Glyph, Rule};
+use crate::glyphs::{broken, fill_path, Glyph, Rule};
 use crate::matrix::{floor, sqrt, Matrix};
 use crate::paint::{self, blend, Area, Corners, Fill, Rgba, Stop, Style};
-use crate::surface::{Box64, Format, Rect, Surface, SurfaceError, GROUP_DEPTH};
+use crate::price::Price;
+use crate::surface::{pixel, Box64, Format, Rect, Surface, GROUP_DEPTH};
 
 /// The most bytes of such glyphs that are kept, and the largest side of one.
 pub const HELD: usize = 32 << 20;
@@ -24,14 +26,14 @@ const LARGE: i64 = 512;
 /// The side of what is kept of a larger one that costs too much to draw each time.
 const ENLARGED: f64 = 1024.0;
 /// What a glyph may take, in pixels that are filled: one that is kept, and one that is drawn each time.
-const ONCE: u64 = 256 << 20;
-const AGAIN: u64 = 32 << 20;
+const ONCE: Price = Price(256 << 20);
+const AGAIN: Price = Price(32 << 20);
 /// A draw takes as long as so many pixels, a group as so many, and a step of a path as so many.
-const DRAW: u64 = 1 << 12;
-const GROUP: u64 = 1 << 18;
-const STEP: u64 = 1 << 4;
+const DRAW: Price = Price(1 << 12);
+const GROUP: Price = Price(1 << 18);
+const STEP: Price = Price(1 << 4);
 /// The most pixels of a picture in a font.
-const PICTURE: u64 = 16 << 20;
+const PICTURE: Price = Price(16 << 20);
 
 /// A font, its matrix to pixels, a glyph, and the color of the text.
 type Key = (u64, [u32; 4], u32, u32);
@@ -43,10 +45,8 @@ enum Made {
     Kept(Drawn),
     /// It is on the surface, or nothing of it is to be seen.
     Done,
-    /// It has no colors, or cannot be drawn in them.
-    Nothing,
-    /// The device is lost.
-    Lost,
+    /// It has no colors.
+    Plain,
 }
 #[derive(Default)]
 struct Cache { all: BTreeMap<Key, Option<Kept>>, bytes: usize, clock: u64, losses: u64 }
@@ -73,7 +73,7 @@ pub(crate) fn draw(fb: &mut Surface, font: &dyn Outlines, em: f32, glyphs: &[Gly
         let [x, y] = m.apply(g.x.into(), g.y.into());
         // Nothing of a glyph is farther from its origin than some ems.
         if !(x > clip.x0 as f64 - reach && x < clip.x1 as f64 + reach && y > clip.y0 as f64 - reach && y < clip.y1 as f64 + reach) { continue; }
-        let at = [floor(x + 0.5) as i64, floor(y + 0.5) as i64];
+        let at = [pixel(floor(x + 0.5)), pixel(floor(y + 0.5))];
         let key = (font.id(), turn.map(f32::to_bits), g.id, u32::from_be_bytes(ink));
         let mut held = CACHE.hold(device::pid(), |_| None);
         if held.as_ref().is_none_or(|c| c.losses != losses) { *held = Some(Cache { losses, ..Cache::default() }); }
@@ -88,9 +88,14 @@ pub(crate) fn draw(fb: &mut Surface, font: &dyn Outlines, em: f32, glyphs: &[Gly
             Some(None) => { plain.push(*g); continue }
             Some(Some(k)) => k,
             None => match make(fb, font, g.id, turn, pixels as f32, ink, at, style) {
-                Made::Kept(k) => { keep(key, Some(k.clone())); k }
-                Made::Nothing => { keep(key, None); plain.push(*g); continue }
-                Made::Done | Made::Lost => continue,
+                Ok(Made::Kept(k)) => { keep(key, Some(k.clone())); k }
+                Ok(Made::Done) => continue,
+                Ok(Made::Plain) => { keep(key, None); plain.push(*g); continue }
+                Err(e) => {
+                    if broken(fb, &e) { keep(key, None); }
+                    plain.push(*g);
+                    continue;
+                }
             },
         };
         let before = fb.replace_matrix(Matrix::IDENTITY);
@@ -109,27 +114,31 @@ pub(crate) fn draw(fb: &mut Surface, font: &dyn Outlines, em: f32, glyphs: &[Gly
 
 /// Draw a glyph for the first time, as a picture that is kept. A large one is drawn on the surface where that is cheap enough.
 #[allow(clippy::too_many_arguments)]
-fn make(fb: &mut Surface, font: &dyn Outlines, id: u32, turn: [f32; 4], pixels: f32, ink: libfont::color::Color, at: [i64; 2], style: Style) -> Made {
-    let Some(what) = font.color(id, pixels, ink) else { return Made::Nothing };
+fn make(fb: &mut Surface, font: &dyn Outlines, id: u32, turn: [f32; 4], pixels: f32, ink: libfont::color::Color, at: [i64; 2], style: Style) -> Result<Made, Error> {
+    let Some(what) = font.color(id, pixels, ink) else { return Ok(Made::Plain) };
     let to = |x: f64, y: f64, by: f64| Matrix([f64::from(turn[0]) * by, f64::from(turn[1]) * by, f64::from(turn[2]) * by, f64::from(turn[3]) * by, x, y]);
     let (area, picture, costs, modes) = match &what {
         Colored::Picture { png, left, bottom, scale } => {
             // Its size is in the header, before anything is unpacked.
             let side = |at: usize| png.get(at..at + 4).and_then(|b| b.try_into().ok()).map_or(u64::MAX, |b| u32::from_be_bytes(b).into());
-            if side(16).saturating_mul(side(20)) > PICTURE { return Made::Nothing; }
-            let Some(p) = libimg::Decoded::png(png).ok().and_then(|p| Texture::from_decoded(p).ok()) else { return Made::Nothing };
+            if Price::sides(side(16), side(20)) > PICTURE { return Err(Error::GlyphTooExpensive); }
+            let p = libimg::Decoded::png(png).map_err(|e| match e {
+                libimg::png::PngError::OutOfMemory => Error::Device(-ENOMEM),
+                _ => Error::BadGlyph,
+            })?;
+            let p = Texture::from_decoded(p)?;
             (Area::new(*left, *bottom, p.width() as f32 * scale, p.height() as f32 * scale), Some(p), Vec::new(), Vec::new())
         }
         Colored::Acts(acts, b) => {
-            let Some(modes) = modes(acts) else { return Made::Nothing };
+            let modes = modes(acts).ok_or(Error::GlyphTooComplex)?;
             (Area::new(b[0], b[1], b[2] - b[0], b[3] - b[1]), None, acts.iter().map(cost).collect(), modes)
         }
     };
-    if !(area.w > 0.0 && area.h > 0.0 && area.w < 1e6 && area.h < 1e6 && area.x.abs() < 1e6 && area.y.abs() < 1e6) { return Made::Nothing; }
+    if !(area.w > 0.0 && area.h > 0.0 && area.w < 1e6 && area.h < 1e6 && area.x.abs() < 1e6 && area.y.abs() < 1e6) { return Err(Error::BadGlyph); }
     let put = |fb: &mut Surface, matrix: Matrix, within: Box64| {
         let before = fb.replace_matrix(matrix);
         match (&what, &picture) {
-            (Colored::Acts(acts, _), _) => steps(fb, &mut acts.iter(), &mut modes.iter(), within),
+            (Colored::Acts(acts, _), _) => steps(fb, &mut acts.iter(), &mut modes.iter(), within)?,
             (_, Some(p)) => {
                 // The rows of a picture go down, and the font's units up.
                 fb.replace_matrix(matrix.with(&Matrix([1.0, 0.0, 0.0, -1.0, area.x.into(), f64::from(area.y + area.h)])));
@@ -138,26 +147,25 @@ fn make(fb: &mut Surface, font: &dyn Outlines, id: u32, turn: [f32; 4], pixels: 
             _ => {}
         }
         fb.replace_matrix(before);
+        Ok(())
     };
     let mut by = 1.0;
     let all = paint::bounds(&to(0.0, 0.0, 1.0), &area);
     let longest = (all.x1 - all.x0).max(all.y1 - all.y0);
     if longest > LARGE {
         let seen = all.moved(at[0], at[1]).intersect(&fb.clip_box());
-        if seen.is_empty() { return Made::Done; }
+        if seen.is_empty() { return Ok(Made::Done); }
         by = match &picture {
             // It is no sharper than it is in the font.
             Some(p) => (p.width().max(p.height()) as f64).clamp(64.0, ENLARGED) / longest as f64,
             None => {
                 let matrix = to(at[0] as f64, at[1] as f64, 1.0);
-                if price(&costs, &matrix, seen) <= AGAIN {
-                    let before = fb.error();
-                    fb.isolated(rect(&seen), style, &[], |layer| put(layer, matrix, seen));
-                    return match fb.forgive(before) {
-                        true if fb.error().is_some() => Made::Lost,
-                        true => Made::Nothing,
-                        false => Made::Done,
-                    };
+                if price(&costs, &matrix, seen) <= AGAIN && fb.has_room(seen.x1 - seen.x0, seen.y1 - seen.y0) {
+                    match fb.complete(rect(&seen), style, |layer| put(layer, matrix, seen)) {
+                        // It may be the groups around it that have the room, which says nothing of the glyph.
+                        Err(Error::GlyphTooExpensive) => {}
+                        done => return done.map(|()| Made::Done),
+                    }
                 }
                 ENLARGED / longest as f64
             }
@@ -166,51 +174,39 @@ fn make(fb: &mut Surface, font: &dyn Outlines, id: u32, turn: [f32; 4], pixels: 
     let all = loop {
         let matrix = to(0.0, 0.0, by);
         let all = paint::bounds(&matrix, &area);
-        if all.is_empty() { return Made::Nothing; }
+        if all.is_empty() { return Err(Error::BadGlyph); }
         if price(&costs, &matrix, all) <= ONCE { break all; }
-        if all.x1 - all.x0 <= 16 && all.y1 - all.y0 <= 16 { return Made::Nothing; }
+        if all.x1 - all.x0 <= 16 && all.y1 - all.y0 <= 16 { return Err(Error::GlyphTooExpensive); }
         by *= 0.5;
     };
     let (w, h) = (all.x1 - all.x0, all.y1 - all.y0);
-    let error = match Surface::storage(w as usize, h as usize, Format::BGRA_PREMULTIPLIED) {
-        Ok(mut s) => {
-            s.batch(|s| put(s, to(-all.x0 as f64, -all.y0 as f64, by), Box64 { x0: 0, y0: 0, x1: w, y1: h }));
-            match s.error() {
-                None => return Made::Kept(Drawn { picture: Arc::new(s), left: all.x0, top: all.y0, by }),
-                error => error,
-            }
-        }
-        Err(SurfaceError::Device(e)) => Some(e),
-        Err(_) => None,
-    };
-    match error.filter(|e| device::lost(*e)) {
-        Some(e) => { fb.fail(e); Made::Lost }
-        None => Made::Nothing,
+    let mut s = Surface::storage(w as usize, h as usize, Format::BGRA_PREMULTIPLIED)?;
+    s.batch(|s| put(s, to(-all.x0 as f64, -all.y0 as f64, by), Box64 { x0: 0, y0: 0, x1: w, y1: h }))?;
+    match s.error() {
+        None => Ok(Made::Kept(Drawn { picture: Arc::new(s), left: all.x0, top: all.y0, by })),
+        Some(e) => Err(Error::Device(e)),
     }
 }
 
 /// What a step takes: of each pixel in a box of the font's units, or of all there are, so much, and so much besides.
-type Cost = (Option<Area>, u64, u64);
+type Cost = (Option<Area>, u64, Price);
 fn cost(act: &Act) -> Cost {
     let (path, each, besides) = match act {
         Act::Fill { path, paint: Paint::Color(_), .. } => (path.as_ref(), 1, DRAW),
-        Act::Fill { path, paint: Paint::Radial { from, to, .. }, .. } if from.0 != to.0 => (path.as_ref(), RINGS as u64 + 6, 2 * GROUP + RINGS as u64 * DRAW),
+        Act::Fill { path, paint: Paint::Radial { from, to, .. }, .. } if from.0 != to.0 => (path.as_ref(), RINGS as u64 + 6, GROUP * 2 + DRAW * RINGS as u64),
         Act::Fill { path: None, .. } => (None, 1, DRAW),
-        Act::Fill { path, .. } => (path.as_ref(), 5, 2 * GROUP),
+        Act::Fill { path, .. } => (path.as_ref(), 5, GROUP * 2),
         Act::Begin => (None, 2, GROUP),
-        Act::End(_) => (None, 0, 0),
+        Act::End(_) => (None, 0, Price::NONE),
         // The mask is as large as the glyph, whatever the path is.
         Act::Keep(path) => return (None, 2, GROUP + STEP * path.steps.len() as u64),
     };
     // Each step is a line at least.
-    if path.is_some_and(|p| p.steps.len() > libfont::outline::MAX_SEGMENTS) { return (None, 0, u64::MAX); }
+    if path.is_some_and(|p| p.steps.len() > libfont::outline::MAX_SEGMENTS) { return (None, 0, Price::MOST); }
     (path.map(around), each, besides + STEP * path.map_or(0, |p| p.steps.len() as u64))
 }
-fn price(costs: &[Cost], matrix: &Matrix, within: Box64) -> u64 {
-    costs.iter().fold(0, |all, (area, each, besides)| {
-        let b = area.map_or(within, |a| paint::bounds(matrix, &a).intersect(&within));
-        all.saturating_add(((b.x1 - b.x0) * (b.y1 - b.y0)) as u64 * each).saturating_add(*besides)
-    })
+fn price(costs: &[Cost], matrix: &Matrix, within: Box64) -> Price {
+    costs.iter().map(|(area, each, besides)| Price::pixels(&area.map_or(within, |a| paint::bounds(matrix, &a).intersect(&within))) * *each + *besides).sum()
 }
 /// The box of a path's points.
 fn around(path: &Path) -> Area {
@@ -265,23 +261,25 @@ fn rgba(c: libfont::color::Color) -> Rgba {
     Rgba::new(c[0], c[1], c[2], c[3])
 }
 
-/// Draw steps up to the end of their group. `modes` has those of the groups that are still to come.
-fn steps(fb: &mut Surface, acts: &mut core::slice::Iter<'_, Act>, modes: &mut core::slice::Iter<'_, Style>, within: Box64) {
+/// Draw steps up to the end of their group. `modes` has those of the groups that are still to come. The first that cannot be
+/// drawn ends them all.
+fn steps(fb: &mut Surface, acts: &mut core::slice::Iter<'_, Act>, modes: &mut core::slice::Iter<'_, Style>, within: Box64) -> Result<(), Error> {
     while let Some(act) = acts.next() {
         match act {
-            Act::Fill { path, paint, matrix } => filled(fb, path.as_ref(), paint, matrix, within),
+            Act::Fill { path, paint, matrix } => filled(fb, path.as_ref(), paint, matrix, within)?,
             Act::Begin => {
                 let style = modes.next().copied().unwrap_or_default();
-                fb.isolated(rect(&within), style, &[], |layer| steps(layer, acts, modes, within));
+                fb.complete(rect(&within), style, |layer| steps(layer, acts, modes, within))?;
             }
-            Act::End(_) => return,
-            Act::Keep(path) => fb.isolated(rect(&within), Style::blend(mode::KEEP), &[], |mask| fill_path(mask, path, Rule::NonZero, Rgba::new(0, 0, 0, 255).into(), Style::PLAIN)),
+            Act::End(_) => break,
+            Act::Keep(path) => fb.complete(rect(&within), Style::blend(mode::KEEP), |mask| fill_path(mask, path, Rule::NonZero, Rgba::new(0, 0, 0, 255).into(), Style::PLAIN))?,
         }
     }
+    Ok(())
 }
 
 /// Fill a path, or all of `within`, by a paint that has a matrix of its own.
-fn filled(fb: &mut Surface, path: Option<&Path>, what: &Paint, matrix: &[f32; 6], within: Box64) {
+fn filled(fb: &mut Surface, path: Option<&Path>, what: &Paint, matrix: &[f32; 6], within: Box64) -> Result<(), Error> {
     if let (Some(path), Paint::Color(c)) = (path, what) {
         return fill_path(fb, path, Rule::NonZero, rgba(*c).into(), Style::PLAIN);
     }
@@ -290,8 +288,9 @@ fn filled(fb: &mut Surface, path: Option<&Path>, what: &Paint, matrix: &[f32; 6]
     let all = fb.matrix().with(&own);
     // Nothing is drawn beyond the path.
     let within = path.map_or(within, |p| paint::bounds(&fb.matrix(), &around(p)).intersect(&within));
-    if within.is_empty() { return; }
-    let (Some(back), Some(inverse)) = (all.inverse(), own.inverse()) else { return };
+    if within.is_empty() { return Ok(()); }
+    // A paint that falls on one line has no color anywhere, as the format says.
+    let (Some(back), Some(inverse)) = (all.inverse(), own.inverse()) else { return Ok(()) };
     // All that is to be seen, in the units of the paint.
     let corners = [(within.x0, within.y0), (within.x1, within.y0), (within.x1, within.y1), (within.x0, within.y1)].map(|(x, y)| back.apply(x as f64, y as f64));
     let ends = |i: usize| corners.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), p| (a.min(p[i]), b.max(p[i])));
@@ -306,23 +305,23 @@ fn filled(fb: &mut Surface, path: Option<&Path>, what: &Paint, matrix: &[f32; 6]
     let before = fb.replace_matrix(all);
     let fill = |fb: &mut Surface, fill: Fill<'_>| match &path {
         Some(p) => fill_path(fb, p, Rule::NonZero, fill, Style::PLAIN),
-        None => paint::fill_with(fb, whole, Corners::SQUARE, fill, Style::PLAIN),
+        None => { paint::fill_with(fb, whole, Corners::SQUARE, fill, Style::PLAIN); Ok(()) }
     };
     match what {
-        Paint::Color(c) => fill(fb, rgba(*c).into()),
+        Paint::Color(c) => fill(fb, rgba(*c).into())?,
         Paint::Linear { from, to, stops, extend } => {
             let (stops, repeat) = line(stops, *extend, 0.0, 1.0);
-            fill(fb, Fill::Linear { from: *from, to: *to, stops: &stops, repeat });
+            fill(fb, Fill::Linear { from: *from, to: *to, stops: &stops, repeat })?;
         }
         Paint::Sweep { center, stops, extend } => {
             // In the font's units, whose y goes up, a turn of the clock goes the other way, and begins at the bottom.
             let (stops, repeat) = line(stops, *extend, 0.0, 1.0);
-            fill(fb, Fill::Conic { center: *center, start: 0.25, stops: &stops, repeat });
+            fill(fb, Fill::Conic { center: *center, start: 0.25, stops: &stops, repeat })?;
         }
         Paint::Radial { from, to, stops, extend } if from.0 == to.0 => {
             let most = from.1.max(to.1);
             let (stops, repeat) = line(stops, *extend, from.1 / most, to.1 / most);
-            fill(fb, Fill::Radial { center: from.0, radii: [most, most], stops: &stops, repeat });
+            fill(fb, Fill::Radial { center: from.0, radii: [most, most], stops: &stops, repeat })?;
         }
         Paint::Radial { from, to, stops, extend } => {
             // Between circles round two points: one after the other, the largest first.
@@ -348,14 +347,15 @@ fn filled(fb: &mut Surface, path: Option<&Path>, what: &Paint, matrix: &[f32; 6]
             };
             match &path {
                 None => draw(fb),
-                Some(p) => fb.isolated(bounds, Style::PLAIN, &[], |layer| {
+                Some(p) => fb.complete(bounds, Style::PLAIN, |layer| {
                     draw(layer);
-                    layer.isolated(bounds, Style::blend(blend::KEEP), &[], |mask| fill_path(mask, p, Rule::NonZero, Rgba::new(0, 0, 0, 255).into(), Style::PLAIN));
-                }),
+                    layer.complete(bounds, Style::blend(blend::KEEP), |mask| fill_path(mask, p, Rule::NonZero, Rgba::new(0, 0, 0, 255).into(), Style::PLAIN))
+                })?,
             }
         }
     }
     fb.replace_matrix(before);
+    Ok(())
 }
 /// The circles that stand for a gradient between two points.
 const RINGS: usize = 64;

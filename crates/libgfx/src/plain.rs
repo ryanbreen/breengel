@@ -160,14 +160,14 @@ fn picture(fb: &mut Surface, source: &dyn Source, from: &Area, to: Box64, repeat
         return blit::blit_over_parts(fb, source, &parts);
     }
     // One with alpha is scaled first, and then lies over what is there.
-    match fb.layer(w, h) {
+    let held = Box64 { x0: 0, y0: 0, x1: w, y1: h };
+    match fb.layer(held) {
         Ok(Some(mut scaled)) => {
-            let held = Box64 { x0: 0, y0: 0, x1: w, y1: h };
             scaled.start(Matrix::IDENTITY, held);
             scaled.draw(pipeline::NEAREST_SCALED, 0, source.resource(), steps(pipeline::NEAREST_SCALED), [(held, params(&[0, 0, w, h, fx, fy, fw, fh]))]);
             let parts: Vec<_> = places.map(|place| (place, (0, 0))).collect();
             blit::blit_over_parts(fb, &scaled, &parts);
-            fb.fail_with(scaled.error());
+            fb.fail_with(scaled.settle());
             fb.give_back(scaled);
         }
         Ok(None) => {}

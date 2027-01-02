@@ -89,6 +89,7 @@ dependencies = [
  "breengel",
  "breengel-stream",
  "libbui",
+ "libfont",
  "libgfx",
  "libgfx-ref",
  "libimg",

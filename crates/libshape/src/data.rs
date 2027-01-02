@@ -201,6 +201,18 @@ impl<'a> Data<'a> {
     }
 }
 
+/// Whether entry `k` of a set of ligatures is one that goes on with another glyph than `next`, so that it does not match. A font
+/// may have a thousand for one letter, and nearly all are left here. The turn of the loop pays for it.
+#[inline]
+pub(crate) fn goes_on_otherwise(set: Data, k: Num, next: Option<u16>) -> bool {
+    let read = |at: usize| set.bytes.get(at..)?.first_chunk().map(|b| u16::from_be_bytes(*b));
+    let other = || {
+        let at = usize::from(read((k * 2 + 2).at())?);
+        Some(read(at + 2)? > 1 && (next.is_none() || read(at + 4)? != next?))
+    };
+    other().unwrap_or(false)
+}
+
 /// Find a key among `count` entries in order: the place of the entry for which `order` says `Equal`. `order` reads the font.
 pub(crate) fn search(count: impl Into<Num>, mut order: impl FnMut(Num) -> Option<Ordering>) -> Option<Num> {
     let (mut low, mut high) = (0, count.into().0);

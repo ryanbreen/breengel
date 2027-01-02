@@ -88,7 +88,7 @@ fn groups_clips_blurs_and_paths_draw_what_is_in_them() {
             path.line_to(x + 10.0, 30.0);
             path.line_to(x, 30.0);
             path.close();
-            glyphs::fill_path(s, &path, Rule::NonZero, fill, style);
+            glyphs::fill_path(s, &path, Rule::NonZero, fill, style).unwrap();
         }
     });
     assert_eq!([at(8, 10), at(24, 10), at(40, 10), at(56, 10)], [[255, 0, 0], WHITE, [255, 0, 0], WHITE]);

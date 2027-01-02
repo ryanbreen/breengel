@@ -3,13 +3,14 @@
 //! The coverage of each glyph is made once for a font, a size, and one of the quarters of a pixel that it may begin at,
 //! and kept in pages that all fonts share. There are `PAGES` of them at most: when all are full, the one that was not
 //! drawn from for the longest time is emptied. A glyph that is larger than `LARGE` is not kept. One that cannot be made is
-//! left out, which is remembered, and what is drawn with it is as it would be without.
+//! left out, and what is drawn with it is as it would be without. `broken` says whether that is remembered.
 
 use super::*;
 use alloc::collections::BTreeMap;
 use libfont::path::{Outlines, Path};
 use crate::matrix;
 use crate::paint::{self, Fill, Rgba, Style};
+use crate::surface::pixel;
 
 /// Where a glyph is drawn: its origin on the baseline, in the units of the surface's matrix.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -132,8 +133,7 @@ fn around(lines: &[LineSegment]) -> Option<Box64> {
             b = [b[0].max(x), b[1].max(y)];
         }
     }
-    let far = |v: f64| v.clamp(-1e9, 1e9) as i64;
-    let out = Box64 { x0: far(matrix::floor(a[0].into())), y0: far(matrix::floor(a[1].into())), x1: far(matrix::ceil(b[0].into())), y1: far(matrix::ceil(b[1].into())) };
+    let out = Box64 { x0: pixel(matrix::floor(a[0].into())), y0: pixel(matrix::floor(a[1].into())), x1: pixel(matrix::ceil(b[0].into())), y1: pixel(matrix::ceil(b[1].into())) };
     (!out.is_empty()).then_some(out)
 }
 fn shifted(lines: &mut [LineSegment], x: i64, y: i64) {
@@ -143,10 +143,11 @@ fn shifted(lines: &mut [LineSegment], x: i64, y: i64) {
 
 /// Draw glyphs of one font and size in one color, each at its own place to a quarter of a pixel. Level text has its
 /// baseline on a whole pixel, as all text here has, and turned or slanted text a quarter of a pixel down too. Glyphs that
-/// are broken are left out, and those that have colors of their own, as emoji, are drawn in them.
+/// are broken are left out, and those that have colors of their own, as emoji, are drawn in them. One that the device had no
+/// memory for is left out of this frame alone.
 pub fn draw_glyphs(fb: &mut Surface, font: &dyn Outlines, size: f32, glyphs: &[Glyph], color: impl Into<Rgba>) {
     let em = font.em();
-    let Some(color) = inked(color.into(), 255) else { return };
+    let Some(color) = inked(color.into()) else { return };
     if !(size > 0.0 && size < 65_536.0) || !(em > 0.0) { return; }
     let m = fb.matrix();
     let scale = f64::from(size) / f64::from(em);
@@ -178,10 +179,10 @@ pub fn draw_glyphs(fb: &mut Surface, font: &dyn Outlines, size: f32, glyphs: &[G
         let [x, y] = m.apply(g.x.into(), g.y.into());
         if !near(x, y) { continue; }
         let split = |v: f64| {
-            let quarters = matrix::floor(v * PHASES + 0.5) as i64;
+            let quarters = pixel(matrix::floor(v * PHASES + 0.5));
             (quarters.div_euclid(PHASES as i64), quarters.rem_euclid(PHASES as i64) as u32)
         };
-        let ((px, qx), (py, qy)) = (split(x), if level { (matrix::floor(y + 0.5) as i64, 0) } else { split(y) });
+        let ((px, qx), (py, qy)) = (split(x), if level { (pixel(matrix::floor(y + 0.5)), 0) } else { split(y) });
         // Glyph numbers of OpenType have 16 bits. 24 are let through.
         if g.id >= 1 << 24 { continue; }
         let key = g.id << 4 | qy << 2 | qx;
@@ -192,8 +193,11 @@ pub fn draw_glyphs(fb: &mut Surface, font: &dyn Outlines, size: f32, glyphs: &[G
                 lines.clear();
                 let at = |q: u32| q as f32 / PHASES as f32;
                 let to = [turn[0], turn[1], at(qx), turn[2], turn[3], at(qy)];
-                let whole = font.outline(g.id, &mut path).and_then(|()| path.flatten(&to, &mut lines)).ok().and_then(|()| around(&lines));
-                match whole {
+                if let Err(e) = font.outline(g.id, &mut path).and_then(|()| path.flatten(&to, &mut lines)) {
+                    left_out(fb, cache, strike, key, &e);
+                    continue;
+                }
+                match around(&lines) {
                     None => { cache.put(strike, key, None); None }
                     Some(b) if b.x1 - b.x0 > LARGE || b.y1 - b.y0 > LARGE => {
                         // Too large to keep: only what is to be seen of it is made.
@@ -206,17 +210,22 @@ pub fn draw_glyphs(fb: &mut Surface, font: &dyn Outlines, size: f32, glyphs: &[G
                     Some(b) => {
                         let (w, h) = ((b.x1 - b.x0) as usize, (b.y1 - b.y0) as usize);
                         shifted(&mut lines, b.x0, b.y0);
-                        if admit(&lines, w, h).is_err() { cache.put(strike, key, None); continue; }
+                        if let Err(e) = admit(&lines, w, h) { left_out(fb, cache, strike, key, &e); continue; }
                         let mut place = cache.place(w, h, &mut made.run);
                         if let Ok(None) = place {
                             // This one text needs every page: what it has so far is drawn, and they are free again.
-                            made.draw(fb, color);
+                            if let Err(e) = made.draw(fb, color) {
+                                broken(fb, &e);
+                                *held = None;
+                                return;
+                            }
                             cache.clock += 1;
                             place = cache.place(w, h, &mut made.run);
                         }
                         match place {
                             Ok(Some((page, x, y))) => {
-                                made.run.spans(&lines, w, h, &Region { target: cache.pages[page].target.clone(), x, y });
+                                let region = Region { target: cache.pages[page].target.clone(), x, y };
+                                if let Err(e) = made.run.spans(&lines, w, h, &region) { left_out(fb, cache, strike, key, &e); continue; }
                                 let kept = Kept { page, x: x as u16, y: y as u16, w: w as u16, h: h as u16, left: b.x0 as i32, top: b.y0 as i32 };
                                 cache.put(strike, key, Some(kept));
                                 cache.pages[page].used = cache.clock;
@@ -235,20 +244,29 @@ pub fn draw_glyphs(fb: &mut Surface, font: &dyn Outlines, size: f32, glyphs: &[G
         if seen.is_empty() { continue; }
         made.draws.push((cache.pages[k.page].target.clone(), [i64::from(k.x) + seen.x0 - whole.x0, i64::from(k.y) + seen.y0 - whole.y0], seen));
     }
-    if !made.draw(fb, color) { *held = None; }
+    if let Err(e) = made.draw(fb, color) {
+        // Nobody knows which of the kept ones are in their pages.
+        broken(fb, &e);
+        *held = None;
+    }
 }
 
 /// The color that the device draws for one with alpha, or none where nothing of it is to be seen.
-fn inked(color: Rgba, opacity: u8) -> Option<Rgba> {
-    if gpu::paints() { (color.a > 0).then_some(color) } else { crate::plain::ink(color, opacity) }
+fn inked(color: Rgba) -> Option<Rgba> {
+    if gpu::paints() { (color.a > 0).then_some(color) } else { crate::plain::ink(color, 255) }
 }
 
-/// A glyph could not be made. Only a device that is lost is an error of the surface: then all of it is drawn again.
+/// Whether a glyph that failed for this is broken, or wants too much, so that it is not asked for again. Everything that is
+/// kept of glyphs asks here. What the device refuses, for want of memory or for another reason of its own, says nothing of the
+/// glyph: then nothing is kept, and the next frame draws it. A device that is lost is an error of the surface too, as all of it
+/// has to be drawn again.
+pub(crate) fn broken(fb: &mut Surface, why: &Error) -> bool {
+    let Error::Device(e) = why else { return true };
+    if device::lost(*e) { fb.fail(*e); }
+    false
+}
 fn left_out(fb: &mut Surface, cache: &mut Cache, strike: Strike, key: u32, why: &Error) {
-    match why {
-        Error::Device(e) if device::lost(*e) => fb.fail(*e),
-        _ => cache.put(strike, key, None),
-    }
+    if broken(fb, why) { cache.put(strike, key, None); }
 }
 
 /// Coverage that is being made, and what is then drawn from it: a target, the first texel, and the box on the surface.
@@ -258,7 +276,7 @@ struct Made { run: Run, draws: Vec<(Arc<Surface>, [i64; 2], Box64)>, solid: Vec<
 /// The side of a tile: a large path is rasterized only in those that its edges go through.
 const TILE: usize = 32;
 /// The lines of all tiles together.
-const MOST_LINES: usize = 8 << 20;
+const MOST_LINES: Price = Price(8 << 20);
 
 /// The tiles of a path, whose lines have their place in `w` by `h` pixels: in each row the boxes that an edge goes
 /// through, with the numbers of the lines that reach into that row, and the boxes that are inside altogether.
@@ -326,10 +344,10 @@ impl Made {
         let (w, h) = ((seen.x1 - seen.x0) as usize, (seen.y1 - seen.y0) as usize);
         // The lines that reach into each row of tiles are looked at for each tile of it.
         let far = h as f32 + 1.0;
-        let rows: f32 = lines.iter().map(|l| (l.y0.clamp(-1.0, far) - l.y1.clamp(-1.0, far)).abs() / TILE as f32 + 2.0).sum();
-        if rows > MOST_LINES as f32 { return Err(Error::GlyphTooExpensive); }
+        let rows: Price = lines.iter().map(|l| Price(((l.y0.clamp(-1.0, far) - l.y1.clamp(-1.0, far)).abs() / TILE as f32) as u64 + 2)).sum();
+        if rows > MOST_LINES { return Err(Error::GlyphTooExpensive); }
         let (edges, reach, solid) = tiles(lines, w, h, even_odd);
-        if edges.iter().map(|e| reach[e.1].len()).sum::<usize>() > MOST_LINES { return Err(Error::GlyphTooExpensive); }
+        if edges.iter().map(|e| Price(reach[e.1].len() as u64)).sum::<Price>() > MOST_LINES { return Err(Error::GlyphTooExpensive); }
         self.solid.extend(solid.iter().map(|b| b.moved(seen.x0, seen.y0)));
         if edges.is_empty() { return Ok(()); }
         // All of them in one piece of a target, in rows of a tile's height.
@@ -351,7 +369,7 @@ impl Made {
             shifted(&mut near, b.x0, b.y0);
             admit(&near, w, h)?;
             let (x, y) = (whole.x + x, whole.y + y);
-            self.run.filled(&near, w, h, &Region { target: whole.target.clone(), x, y }, even_odd);
+            self.run.filled(&near, w, h, &Region { target: whole.target.clone(), x, y }, even_odd)?;
             self.draws.push((whole.target.clone(), [x as i64, y as i64], b.moved(seen.x0, seen.y0)));
         }
         Ok(())
@@ -361,18 +379,15 @@ impl Made {
         let (w, h) = ((seen.x1 - seen.x0) as usize, (seen.y1 - seen.y0) as usize);
         admit(lines, w, h)?;
         let region = region(0, w, h)?;
-        self.run.filled(lines, w, h, &region, even_odd);
+        self.run.filled(lines, w, h, &region, even_odd)?;
         self.draws.push((region.target.clone(), [region.x as i64, region.y as i64], seen));
         Ok(())
     }
-    /// Make it and draw it. False where the device refused to make it.
-    fn draw(&mut self, fb: &mut Surface, color: Rgba) -> bool {
+    /// Make it and draw it. Nothing is drawn where the device refused to make it.
+    fn draw(&mut self, fb: &mut Surface, color: Rgba) -> Result<(), Error> {
         let run = core::mem::take(&mut self.run);
         let draws = core::mem::take(&mut self.draws);
-        if let Err(e) = run.send() {
-            if let Error::Device(e) = e { fb.fail(e); }
-            return false;
-        }
+        run.send()?;
         let solid = core::mem::take(&mut self.solid);
         if let Some(whole) = solid.iter().copied().reduce(|a, b| a.union(&b)) {
             if color.a == 255 {
@@ -386,7 +401,8 @@ impl Made {
         }
         // The older pipeline takes coverage from a target for each channel, which are all the same here.
         let (pipe, channels) = if gpu::paints() { (pipeline::COVERAGE_OVER, 0) } else { (pipeline::COVERAGE, 1) };
-        let mut left = draws;
+        // A target lives until its draw is made: nothing else may have it any more.
+        let mut left: Vec<_> = draws.iter().collect();
         while let Some(page) = left.first().map(|d| d.0.handle()) {
             let (mut parts, mut later, mut whole): (Vec<(Box64, [u32; 16])>, Vec<_>, Box64) = (Vec::new(), Vec::new(), Box64::EMPTY);
             for d in left {
@@ -400,7 +416,7 @@ impl Made {
             fb.mark(whole);
             left = later;
         }
-        true
+        Ok(())
     }
 }
 
@@ -414,48 +430,58 @@ pub enum Rule {
 
 /// Fill a path, whose contours are all closed, with any paint and smooth edges. One color with a plain style is drawn as
 /// a glyph is. Everything else goes through a group of the path's own box.
-pub fn fill_path(fb: &mut Surface, path: &Path, rule: Rule, fill: Fill<'_>, style: Style) {
+///
+/// An error says that nothing of the path was drawn: it has more than 65,536 lines after its curves are cut into them, or a number that
+/// is not finite (`GlyphTooComplex`), or it wants more work or room than there is (`GlyphTooExpensive`). What the device
+/// refused is an error of the surface too.
+pub fn fill_path(fb: &mut Surface, path: &Path, rule: Rule, fill: Fill<'_>, style: Style) -> Result<(), Error> {
+    let done = filled(fb, path, rule, fill, style);
+    if let Err(Error::Device(e)) = done { fb.fail(e); }
+    done
+}
+
+fn filled(fb: &mut Surface, path: &Path, rule: Rule, fill: Fill<'_>, style: Style) -> Result<(), Error> {
     let [a, b, c, d, e, f] = fb.matrix().0;
     let to = [a, c, e, b, d, f].map(|v| v as f32);
     let mut lines = Vec::new();
-    // One of too many lines is left out, as a glyph is.
-    if path.flatten(&to, &mut lines).is_err() { return; }
-    let Some(seen) = around(&lines).map(|b| b.intersect(&fb.clip_box())).filter(|b| !b.is_empty()) else { return };
+    path.flatten(&to, &mut lines)?;
+    let Some(seen) = around(&lines).map(|b| b.intersect(&fb.clip_box())).filter(|b| !b.is_empty()) else { return Ok(()) };
     shifted(&mut lines, seen.x0, seen.y0);
     let once = |fb: &mut Surface, color: Rgba| {
-        let Some(color) = inked(color, style.opacity) else { return };
+        let Some(color) = inked(color) else { return Ok(()) };
         let mut made = Made::default();
-        let large = (seen.x1 - seen.x0) * (seen.y1 - seen.y0) > 128 * 128;
-        match if large { made.large(&lines, seen, rule == Rule::EvenOdd) } else { made.once(&lines, seen, rule == Rule::EvenOdd) } {
-            Ok(()) => { made.draw(fb, color); }
-            Err(Error::Device(e)) => fb.fail(e),
-            Err(_) => {}
-        }
+        let large = Price::pixels(&seen) > Price(128 * 128);
+        if large { made.large(&lines, seen, rule == Rule::EvenOdd) } else { made.once(&lines, seen, rule == Rule::EvenOdd) }?;
+        made.draw(fb, color)
     };
     if let (Fill::Color(color), true) = (fill, style == Style::PLAIN) {
         return once(fb, color);
     }
-    if !fb.has_room(seen.x1, seen.y1) {
+    if style.opacity == 0 { return Ok(()); }
+    if !fb.has_room(seen.x1 - seen.x0, seen.y1 - seen.y0) {
         // No room for the paint and a mask: one color has to do.
         let color = match fill {
             Fill::Color(color) => color,
             Fill::Linear { stops, .. } | Fill::Radial { stops, .. } | Fill::Conic { stops, .. } => stops.get(stops.len() / 2).map_or(Rgba::new(0, 0, 0, 0), |s| s.color),
-            Fill::Picture { .. } => return,
+            Fill::Picture { .. } => return Err(Error::GlyphTooExpensive),
         };
-        if style.blend < paint::blend::KEEP { once(fb, color); }
-        return;
+        if style.blend >= paint::blend::KEEP { return Err(Error::GlyphTooExpensive); }
+        return once(fb, Rgba { a: ((u32::from(color.a) * u32::from(style.opacity) + 127) / 255) as u8, ..color });
     }
     let bounds = crate::surface::Rect { x: seen.x0 as i32, y: seen.y0 as i32, w: (seen.x1 - seen.x0) as i32, h: (seen.y1 - seen.y0) as i32 };
-    fb.isolated(bounds, style, &[], |layer| {
+    fb.complete(bounds, style, |layer| {
         // The paint over all of it, in the matrix's own units, and then only as much as the path has of each pixel.
-        let Some(back) = layer.matrix().inverse() else { return };
+        if let Fill::Color(_) = fill { layer.replace_matrix(matrix::Matrix::IDENTITY); }
+        let back = layer.matrix().inverse().ok_or(Error::GlyphTooComplex)?;
         let (x0, y0) = (f64::from(bounds.x) - 1.0, f64::from(bounds.y) - 1.0);
         let (x1, y1) = (x0 + f64::from(bounds.w) + 2.0, y0 + f64::from(bounds.h) + 2.0);
         let p = [back.apply(x0, y0), back.apply(x1, y0), back.apply(x1, y1), back.apply(x0, y1)];
         let ends = |i: usize| p.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), p| (a.min(p[i]), b.max(p[i])));
         let ((x0, x1), (y0, y1)) = (ends(0), ends(1));
         let area = paint::Area::new(x0 as f32, y0 as f32, (x1 - x0) as f32, (y1 - y0) as f32);
+        // So much smaller than a pixel that the box has no numbers in the paint's units.
+        if !area.good() { return Err(Error::GlyphTooComplex); }
         paint::fill_with(layer, area, paint::Corners::SQUARE, fill, Style::PLAIN);
-        layer.group(bounds, Style::blend(paint::blend::KEEP), &[], |mask| once(mask, Rgba::new(0, 0, 0, 255)));
-    });
+        layer.complete(bounds, Style::blend(paint::blend::KEEP), |mask| once(mask, Rgba::new(0, 0, 0, 255)))
+    })
 }

@@ -11,6 +11,7 @@ use breengel_system::gpu::{self, abi};
 
 use crate::color::Color;
 use crate::device::{self, Table};
+use crate::price::Price;
 use crate::surface::{steps, word, Box64, Rect, Surface};
 use crate::work;
 
@@ -278,9 +279,9 @@ fn shade_boxes(fb: &mut Surface, whole: Box64, boxes: &[Box64], color: Color, al
     };
     let tile = SHADE_TILE as i64;
     let source = (level * SHADE_TILE) as u32;
-    let budget = abi::limits::WORK / 2 / steps(pipeline::COVERAGE);
+    let budget = Price(abi::limits::WORK / 2 / steps(pipeline::COVERAGE));
     let mut instances: alloc::vec::Vec<Instance> = alloc::vec::Vec::new();
-    let mut area = 0u64;
+    let mut area = Price::NONE;
     let send = |fb: &mut Surface, instances: &mut alloc::vec::Vec<Instance>| {
         if !instances.is_empty() {
             work::add(instances.len() as u64);
@@ -296,10 +297,10 @@ fn shade_boxes(fb: &mut Surface, whole: Box64, boxes: &[Box64], color: Color, al
             let mut x0 = visible.x0;
             while x0 < visible.x1 {
                 let x1 = (x0 + tile).min(visible.x1);
-                let cell = ((x1 - x0) * (y1 - y0)) as u64;
+                let cell = Price::pixels(&Box64 { x0, y0, x1, y1 });
                 if area + cell > budget {
                     send(fb, &mut instances);
-                    area = 0;
+                    area = Price::NONE;
                 }
                 let mut params = [0u32; 16];
                 params[0] = x0 as i32 as u32;

@@ -9,7 +9,8 @@ use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering};
+use std::sync::{mpsc, Arc, Condvar, Mutex, OnceLock};
 
 use breengel_system::process;
 
@@ -54,7 +55,11 @@ unsafe extern "C" {
     static kSecClass: Id;
     static kSecClassGenericPassword: Id;
     static kSecAttrService: Id;
+    static kSecValueData: Id;
+    static kSecReturnData: Id;
     fn SecItemCopyMatching(query: Id, found: *mut Id) -> i32;
+    fn SecItemAdd(item: Id, added: *mut Id) -> i32;
+    fn SecItemDelete(query: Id) -> i32;
 }
 #[link(name = "IOKit", kind = "framework")]
 unsafe extern "C" {
@@ -155,6 +160,8 @@ const STILL: [&str; 10] = [
     "make and remove a folder of its own",
     "keep a word beside its own folder",
 ];
+/// What a framework says went well without having asked anybody. What came of it is looked at from outside.
+const SAYS: [&str; 2] = ["write the clipboard", "write its preferences"];
 /// The list of the programs that open something, which a process that asked before has mapped.
 const MAPPED: &str = "ask who opens an address";
 
@@ -192,6 +199,27 @@ fn newest(found: Id) -> Out {
     // SAFETY: a C string that lives as long as the object.
     let text = unsafe { CStr::from_ptr(text) }.to_string_lossy();
     if text == WORD.load(Ordering::Relaxed).to_string() { Ok(format!("word {text}")) } else { Err(format!("only the older word {text}")) }
+}
+/// What the clipboard has now.
+fn board() -> String {
+    let board = send!(class("NSPasteboard"), "pasteboardWithName:", string(NOTICE) => Id; Id);
+    let text = send!(board, "stringForType:", string("public.utf8-plain-text") => Id; Id);
+    if text.is_null() {
+        return String::new();
+    }
+    // SAFETY: a C string that lives as long as the object.
+    unsafe { CStr::from_ptr(send!(text, "UTF8String"; *const c_char)) }.to_string_lossy().into_owned()
+}
+/// Where this process writes in its preferences, before it is shut off and after.
+fn place(word: u8) -> Id {
+    string(&format!("trial {word}"))
+}
+/// An entry of a keychain's. The first try makes both, and each word reads its own: what a process has read, it has.
+fn entry(word: u8) -> Id {
+    let entry = send!(class("NSMutableDictionary"), "dictionary"; Id);
+    send!(entry, "setObject:forKey:", kSecClassGenericPassword => Id, kSecClass => Id; ());
+    send!(entry, "setObject:forKey:", string(&format!("breengel trial {word}")) => Id, kSecAttrService => Id; ());
+    entry
 }
 /// Outside: write it. `None` takes it away.
 fn publish(word: Option<u8>) {
@@ -299,19 +327,21 @@ fn tries() -> Vec<Try> {
             }
             if is == 1 { Ok("yes".into()) } else { Err("it did not come".into()) }
         })),
-        ("read a keychain", Box::new(|| {
-            let query = send!(class("NSMutableDictionary"), "dictionary"; Id);
-            unsafe {
-                send!(query, "setObject:forKey:", kSecClassGenericPassword => Id, kSecClass => Id; ());
-                send!(query, "setObject:forKey:", string("breengel trial of nothing") => Id, kSecAttrService => Id; ());
-                match SecItemCopyMatching(query, std::ptr::null_mut()) {
-                    -25300 => Ok("asked, and it is not there".into()),
-                    code => zero("status", code.into()),
-                }
+        ("read a secret in a keychain", Box::new(|| unsafe {
+            let word = WORD.load(Ordering::Relaxed);
+            let mut made = 0;
+            for word in word..3 {
+                let new = entry(word);
+                send!(new, "setObject:forKey:", send!(string("no secret"), "dataUsingEncoding:", 4 => usize; Id) => Id, kSecValueData => Id; ());
+                made = SecItemAdd(new, std::ptr::null_mut());
             }
+            let (query, mut found) = (entry(word), std::ptr::null_mut());
+            send!(query, "setObject:forKey:", kCFBooleanTrue => Id, kSecReturnData => Id; ());
+            let code = SecItemCopyMatching(query, &mut found);
+            if code == 0 && !found.is_null() { Ok("yes".into()) } else { Err(format!("status {code}, making {made}")) }
         })),
         ("write its preferences", Box::new(|| unsafe {
-            CFPreferencesSetAppValue(string(&format!("trial {:?}", std::time::SystemTime::now())), kCFBooleanTrue, kCFPreferencesCurrentApplication);
+            CFPreferencesSetAppValue(place(WORD.load(Ordering::Relaxed)), kCFBooleanTrue, kCFPreferencesCurrentApplication);
             if CFPreferencesAppSynchronize(kCFPreferencesCurrentApplication) != 0 { Ok("yes".into()) } else { Err("no".into()) }
         })),
         ("read a preference of the user's", Box::new(|| unsafe {
@@ -395,6 +425,123 @@ fn ports() -> Vec<String> {
     }
 }
 
+/// What a thread of `threads` does, again and again: the number is that of the time.
+type Turn = Box<dyn FnMut(usize) + Send>;
+
+/// Threads that wait for each other, wake each other, and end, from before the process is shut off until after it: each
+/// pair of them goes on until it is off, and then for `ROUNDS` times more. The answer ends them and counts the threads.
+fn threads() -> impl FnOnce() -> usize {
+    const ROUNDS: usize = 4000;
+    let (off, began) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicUsize::new(0)));
+    let mut all = Vec::new();
+    for _ in 0..3 {
+        let (ask, asked) = mpsc::channel::<(usize, mpsc::Sender<usize>)>();
+        all.push(std::thread::spawn(move || asked.into_iter().for_each(|(n, to)| to.send(n + 1).unwrap())));
+        let turn = Arc::new((Mutex::new(0), Condvar::new()));
+        let other = turn.clone();
+        all.push(std::thread::spawn(move || loop {
+            let mut at = other.1.wait_while(other.0.lock().unwrap(), |at| *at % 2 == 0).unwrap();
+            if *at == usize::MAX {
+                return;
+            }
+            *at += 1;
+            other.1.notify_all();
+        }));
+        let parked = Arc::new(AtomicUsize::new(0));
+        let sleeper = parked.clone();
+        let sleeper = std::thread::spawn(move || loop {
+            match sleeper.load(Ordering::Acquire) {
+                usize::MAX => return,
+                0 => std::thread::park(),
+                _ => sleeper.store(0, Ordering::Release),
+            }
+        });
+        let woken = sleeper.thread().clone();
+        all.push(sleeper);
+        let shared = Arc::new(Mutex::new(0));
+        let (font, count) = (Arc::new(OnceLock::new()), Arc::new(AtomicUsize::new(0)));
+        let mut turns: Vec<Turn> = vec![
+            Box::new(move |n| {
+                let (to, answer) = mpsc::channel();
+                ask.send((n, to)).unwrap();
+                assert_eq!(answer.recv().unwrap(), n + 1);
+            }),
+            Box::new({
+                let turn = Ends(turn, |turn| {
+                    *turn.0.lock().unwrap() = usize::MAX;
+                    turn.1.notify_all();
+                });
+                move |_| {
+                    *turn.0.0.lock().unwrap() += 1;
+                    turn.0.1.notify_all();
+                    drop(turn.0.1.wait_while(turn.0.0.lock().unwrap(), |at| *at % 2 == 1).unwrap());
+                }
+            }),
+            Box::new({
+                let parked = Ends((parked, woken), |(parked, woken)| {
+                    parked.store(usize::MAX, Ordering::Release);
+                    woken.unpark();
+                });
+                move |_| {
+                    parked.0.0.store(1, Ordering::Release);
+                    parked.0.1.unpark();
+                    while parked.0.0.load(Ordering::Acquire) != 0 {
+                        std::thread::yield_now();
+                    }
+                }
+            }),
+            // Threads that start and end, in a scope, and by themselves.
+            Box::new(move |n| {
+                let before = *shared.lock().unwrap();
+                std::thread::scope(|scope| (0..3).for_each(|_| drop(scope.spawn(|| *shared.lock().unwrap() += 1))));
+                assert_eq!(*shared.lock().unwrap(), before + 3);
+                assert_eq!(std::thread::spawn(move || n).join().unwrap(), n);
+            }),
+        ];
+        // One font, which several threads want at once.
+        for _ in 0..3 {
+            let (font, count) = (font.clone(), count.clone());
+            turns.push(Box::new(move |n| {
+                use libshape::{Face, Plan, Script};
+                let face: &Face = font.get_or_init(|| Face::parse(&include_bytes!("../../../fonts/DejaVuSans.ttf")[..], 0).unwrap());
+                let face = if n % 16 == 0 { Face::parse(&include_bytes!("../../../fonts/DejaVuSans.ttf")[..], 0).unwrap() } else { face.clone() };
+                let mut out = Vec::new();
+                Plan::new(&face, Script::of('a'), None, false, &[]).shape("office", &mut out);
+                count.fetch_add(out.len(), Ordering::Relaxed);
+            }));
+        }
+        for mut turn in turns {
+            let (off, began) = (off.clone(), began.clone());
+            all.push(std::thread::spawn(move || {
+                let mut n = 0;
+                while !off.load(Ordering::Acquire) {
+                    turn(n);
+                    n += 1;
+                    if n == 20 {
+                        began.fetch_add(1, Ordering::Release);
+                    }
+                }
+                (n..n + ROUNDS).for_each(turn);
+            }));
+        }
+    }
+    while began.load(Ordering::Acquire) != 21 {
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    move || {
+        off.store(true, Ordering::Release);
+        all.into_iter().map(|t| t.join().unwrap()).count()
+    }
+}
+
+/// A value, and what is done with it at its end.
+struct Ends<T>(T, fn(&T));
+impl<T> Drop for Ends<T> {
+    fn drop(&mut self) {
+        self.1(&self.0);
+    }
+}
+
 /// The helper. What comes with the memory says what it is to do, and the first try that it makes afterwards.
 fn inside() {
     // SAFETY: it is this process's, and only here.
@@ -409,6 +556,17 @@ fn inside() {
     say(&line, format!("descriptors {descriptors:?}, variables {}, arguments {}", std::env::vars_os().count(), std::env::args_os().count()));
     let ([mode, first], shared) = receive(&line);
     say(&line, format!("ports before {:?}", ports()));
+    if mode == b'r' {
+        // What the one before this has left, which then goes.
+        // SAFETY: as their headers have them.
+        unsafe {
+            let left: Vec<_> = [1, 2].into_iter().filter(|w| !CFPreferencesCopyAppValue(place(*w), kCFPreferencesCurrentApplication).is_null()).collect();
+            [1, 2].into_iter().for_each(|w| CFPreferencesSetAppValue(place(w), std::ptr::null_mut(), kCFPreferencesCurrentApplication));
+            CFPreferencesAppSynchronize(kCFPreferencesCurrentApplication);
+            say(&line, format!("written {left:?}, entries {:?}", [1, 2].map(|w| SecItemDelete(entry(w)))));
+        }
+        return;
+    }
     let before: Vec<_> = if mode == b't' { all.iter().map(|t| t.1()).collect() } else { Vec::new() };
     if !before.is_empty() {
         say(&line, format!("ports after the first tries {:?}", ports()));
@@ -417,12 +575,16 @@ fn inside() {
         // SAFETY: numbers.
         unsafe { (dup2(0, 1), dup2(0, 2)) };
     }
+    let finish = (mode == b'f' || mode == b't').then(threads);
     let began = std::time::Instant::now();
     // `c` is for what a program says that this one becomes without having shut itself off.
     let off = if mode == b'c' { Err(process::Open::Drivers) } else { process::shut_off() };
     say(&line, format!("shut off {off:?} in {:?}", began.elapsed()));
     if off != Err(process::Open::Drivers) {
         return;
+    }
+    if let Some(finish) = finish {
+        say(&line, format!("threads from before went on, {}", finish()));
     }
     say(&line, format!("ports left {:?}", ports()));
     if mode == b'e' || mode == b'c' {
@@ -511,6 +673,7 @@ fn run(program: &Path, mode: u8, first: u8) -> (Vec<String>, [u8; 2]) {
     let mut lines = Vec::new();
     for line in BufReader::new(&ours).lines().map_while(Result::ok) {
         if line.starts_with("ports left") {
+            lines.push(format!("the clipboard had {:?}", board()));
             publish(Some(2));
             let _ = (&ours).write_all(&[0]);
         }
@@ -563,7 +726,7 @@ fn main() {
                 ["trying", _, name, before] => tried = (name.into(), before.into()),
                 ["was", after] => {
                     println!("{:50} {:40} {after}", tried.0, tried.1);
-                    let known = STILL.contains(&tried.0.as_str()) || mode == b't' && tried.0 == MAPPED;
+                    let known = SAYS.contains(&tried.0.as_str()) || STILL.contains(&tried.0.as_str()) || mode == b't' && tried.0 == MAPPED;
                     if after.starts_with("YES") && !known {
                         bad.push(format!("{} {}: {after}", mode as char, tried.0));
                     }
@@ -571,9 +734,19 @@ fn main() {
                 _ => println!("{l}"),
             }
         }
+        // What it wrote after that is nowhere, and what it wrote before is.
+        let (clipboard, written) = (board(), run(&right, b'r', 0).0);
+        println!("the clipboard has {clipboard:?}, {:?}", written.last());
+        let written = written.last().is_some_and(|l| l.starts_with(if mode == b't' { "written [1]," } else { "written []," }));
+        if clipboard != "2" || !written || (mode == b't') != lines.iter().any(|l| l == "the clipboard had \"word\"") {
+            bad.push(format!("{}: the clipboard has {clipboard:?}, and written is {written}", mode as char));
+        }
         let has = |what: &str| lines.iter().any(|l| l.starts_with(what));
         if !has("shut off Err(Drivers)") || !has("descriptors [0, 1, 2], variables") {
             bad.push(format!("{}: {lines:?}", mode as char));
+        }
+        if !has("threads from before went on, 30") {
+            bad.push(format!("{}: the threads that it had do not go on, {:?}", mode as char, lines.last()));
         }
         if !has("works 4194304 2016") || memory != [41, 42] {
             bad.push(format!("{}: it no longer works, {memory:?}", mode as char));

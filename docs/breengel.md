@@ -1101,10 +1101,15 @@ of it. What was drawn before has what the picture held then.
 puts that down with a style. In a group, `push_clip`, round clips, and the matrix hold as outside. `Filter::Blur` blurs the group, and `Filter::Shadow` puts
 a blurred copy in one color under it. `Surface::blur_behind` blurs what is already drawn inside a box.
 
-Each group has a layer of its own. Groups may be 64 deep in each other, and the layers that are open at a time have 96 Mi pixels together (384 MiB), or
-three times those of the surface where that is more. A group beyond either limit has no layer: what is in it goes where the group would, without its
-opacity, mode, and filters, and one that only takes away, as a mask does, is not drawn. What no one sees, because its box is outside of the clip or its opacity
-is 0, is not drawn either. A layer never shows what an earlier one left in it, and a blur in a group reads nothing beyond the group.
+Each group has a layer of its own, as large as what is seen of the group and of what its filters reach, in steps of 64 pixels, wherever that is on the surface.
+Places in a group are still those of the surface, and so are `width` and `height`. Groups may be 64 deep in each other, and the layers that are open at a time
+have 96 Mi pixels together (384 MiB), or three times those of the surface where that is more.
+
+A group beyond either limit has no layer. What is in it is then drawn as it is, without mode and filters, where its opacity is at least a half, and not at all
+where it is less. With an opacity of o a pixel is wrong by 1 - o of what the group changes in the first case and by o in the second, so this is always the smaller
+of the two. The opacities of such groups that are in each other count together. One that only takes away, as a mask does, is not drawn. What no one sees,
+because its box is outside of the clip or its opacity is 0, is not drawn either. A layer never shows what an earlier one left in it, and a blur in a group
+reads nothing beyond the group.
 
 A blur is a Gaussian within 3 of 255, and beyond a deviation of 4 it is made from a smaller picture, so that its cost does not grow with it.
 `shadow` and `inner_shadow` compute the shadow of one box with no picture between. For unequal corners they take the largest radius for all four, and a sigma over 46,340 pixels counts as that.
@@ -1125,13 +1130,19 @@ once for its size and kept as a picture, up to 32 MiB of them. What it takes is 
 256 Mi pixels it is drawn at a half of its size, or a half of that, and enlarged. One with a side of more than 512 pixels is drawn anew each time, as far as it
 is seen, where that takes up to 32 Mi pixels, and otherwise kept with a side of 1,024.
 
-A glyph that cannot be made, because it is broken or wants too much, is left out. That is remembered, and the frame has no error of it. A font is known by
-its number, from the one counter `libfont::path::next_id`, so two fonts never have one glyph in common.
+A glyph that cannot be made, because it is broken or wants too much, is left out. That is remembered, and the frame has no error of it. In colors that are
+broken or want too much it is drawn by its outline. What the device refuses, for want of memory or for another reason of its own, is not remembered: the glyph
+is left out of that frame or drawn by its outline, and the next frame draws it as it is. A font is known by its number, from the one counter
+`libfont::path::next_id`, so two fonts never have one glyph in common.
 
 ### 26.5 Paths
 
 `fill_path` fills contours of lines and curves, by the nonzero or the even-odd rule, with any fill and any style. A curve is cut into lines that are no farther than 0.04 of
-a pixel from it, and the coverage is the area. A path of more than 65,536 lines is left out. A large path is made in tiles of 32 x 32 pixels along its edges, and what is inside is drawn without coverage.
+a pixel from it, and the coverage is the area. A large path is made in tiles of 32 x 32 pixels along its edges, and what is inside is drawn without coverage.
+
+It gives an error for a path of which it drew nothing: `GlyphTooComplex` for more than 65,536 lines or a number that is not finite, `GlyphTooExpensive` where the lines
+want more work than a device takes or groups have no more room, and `Device` for what the device refused, which the surface's `error` says too. A path of which nothing is to be
+seen, since it is empty, outside of the clip, or without opacity, is no error.
 
 ## 27. Shaping text (`libshape`)
 
@@ -1156,8 +1167,15 @@ it gives is in the font's own units, where y goes up.
 
 A font may be damaged or made to do harm. What is wrong in one glyph or one rule leaves out that glyph or rule. Nothing in a font can be read without a budget, and
 each read and each turn of a loop takes a step from it: 4 million to read a font, and as many for a plan, 1 million for an outline, 4 million for a glyph in
-colors, and up to 7 million for a piece of text. A piece has at most 1,024 bytes and ends at a space, or between two letters where there is none. The system fonts
-that want most take about 11,000 steps for a letter, and a step takes one to three nanoseconds. Past its budget a text stays as it is so far, and a glyph is left out.
+colors, and for text 2 million and 5,000 more for each byte of what is shaped at a time. That is at most 1,024 bytes. The system font that wants most
+takes 4.6 million steps for the 1,024 bytes that are worst for it, where it may take 7.1 million, and a step takes one to five nanoseconds. Past its budget a text
+stays as it is so far, and a glyph is left out.
+
+A longer text is shaped in pieces, which changes none of its glyphs and places. A piece ends after a space, or else where two letters neither join nor belong to one
+syllable, and it is shaped with 48 to 192 bytes of the text on each side, whose glyphs are then left out. So a letter has the form that its neighbors give it, and a
+pair its distance, across the end of a piece too. Where hundreds of letters are joined without an end, they keep their forms, and only a font whose words
+slope begins at the baseline again with each piece.
+
 Numbers of a font are of a type whose sums and products stop at its largest. Should a panic come from a font all the same, the feature `std`, which is on by
 itself, catches it: a piece of text is then a box for each of its characters.
 
@@ -1214,8 +1232,11 @@ After `Ok` or `Open::Drivers`, and for as long as the process lives:
 - It starts no other process. On macOS the sandbox lets it become one of the system's programs, and that one ends before its first line.
 - It finds no service of the system, and the rights to those that it had found are given back. So it opens no address, reads and writes no
   clipboard, posts no notification, asks no keychain, reads and writes no preferences, sends no Apple event, and does not reach the window server.
-- What was open stays open: the line, a file, and memory, mapped files and shared memory among it. What it had read stays in its memory. It computes, allocates, and starts
-  threads as before.
+- What was open stays open: the line, a file, and memory, mapped files and shared memory among it. What it had read stays in its memory. It computes, and allocates.
+- Its threads go on, those that it starts and those that it had: they wait, wake each other, and end, whether they waited before the call or not.
+
+A framework that used a service before the call may go on saying that all went well, and nothing comes of it: what it writes to the clipboard
+or in its preferences then reaches nobody.
 
 What a process can still do on macOS after that, if a bad file takes it over:
 
@@ -1223,13 +1244,16 @@ What a process can still do on macOS after that, if a bad file takes it over:
   of the graphics device, and of power. Some of these act for the whole Mac, such as the state of Caps Lock. This is the way to other programs that stays open.
 - **Ask about the Mac and its user's programs:** the serial number, and where a running program's file is.
 - **Keep the port of the system's guard of tasks**, which is asked who may take hold of another process. Taking hold of one is refused.
+- **Wake another program by a semaphore that the two share**, if it got one from it before the call. Whose a semaphore is cannot be told, and a
+  process needs its own ones for its threads, so all of them stay. None comes over the line, and `start` gives none.
 - **Ask for the size of a file**, and make or remove empty folders in its own container, `~/Library/Containers/ID`, with attributes that hold a few words.
 
 So a helper is a good place to read a file, and its answer is still a stranger's: the program checks what comes back over the line.
 
 Three parts of macOS do this together. The App Sandbox comes with the signature, and holds from the first instruction: no network, and none
 of the user's files. `setrlimit` then sets the largest number of open files and of processes to zero, which only the superuser raises again. Last,
-`shut_off()` gives back the process's bootstrap port, by which services are found, and every other right to send to a Mach port that is not its own.
+`shut_off()` gives back the process's bootstrap port, by which services are found, and every other right to send to a Mach port behind which there may be a program. It judges a right by what it leads to, and keeps those to the
+process itself, to its threads, and to semaphores, clocks, and vouchers, which are objects of the kernel's.
 Two of its ports cannot be given back, neither by the process nor when it is started, and they are what `Open::Drivers` stands for.
 
 Before it changes anything, `shut_off()` asks the kernel whether the process runs in the sandbox, and reads in its signature that it has no other right. A helper that was signed
@@ -1242,7 +1266,7 @@ ended when it makes that call, so BreenGL does not use it.
 `breengel-bundle PACKAGE --helper HELPER` builds the package `HELPER`, puts it into `Contents/Helpers/HELPER.app` with the identifier
 `ID.HELPER`, and signs it with the App Sandbox and no other right. `crates/example-helper` is one: it tries thirteen things before and
 after `shut_off()`, and `breengel-example --helper` prints what came of them. `crates/system/tests/shut_off.rs` tries more than thirty from inside, each service that the
-sandbox's profile for applications names among them. The first start of a helper on a Mac takes 0.2 to 0.4 seconds, in which the system makes its container, and a later one 40 to 60 ms.
+sandbox's profile for applications names among them, looks from outside at what came of it, and keeps thirty threads busy with each other from before the call until long after it. The first start of a helper on a Mac takes 0.2 to 0.4 seconds, in which the system makes its container, and a later one 40 to 60 ms.
 
 On Breenix `shut_off()` gives the process `PR_SET_NO_NEW_PRIVS` and a seccomp filter, and the threads that run already get both with the one
 that calls. The filter is a list of what is allowed, in `breenix/system/src/confine.rs`, and every other call ends with `EPERM`: reading, writing, and

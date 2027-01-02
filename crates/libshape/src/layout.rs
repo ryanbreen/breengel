@@ -3,7 +3,7 @@
 
 use alloc::vec::Vec;
 
-use crate::data::{range_of, search, Budget, Data, Num};
+use crate::data::{goes_on_otherwise, range_of, search, Budget, Data, Num};
 use crate::vary;
 use crate::Tag;
 
@@ -415,6 +415,19 @@ impl<'a> Work<'a> {
         }
     }
 
+    /// The one glyph that a rule from `i` may go on with, or `Some(None)` where there is none. `None` says that it may be one of several,
+    /// since there are glyphs that are not seen.
+    fn following(&self, mut i: usize) -> Option<Option<u16>> {
+        let syllable = self.items[i].syllable;
+        loop { // each step is paid for
+            self.budget.spend(1)?;
+            i += 1;
+            let Some(it) = self.items.get(i) else { return Some(None) };
+            if self.by_syllable && it.syllable != syllable { return Some(None); }
+            if self.ignored(it) { continue; }
+            return if self.passed(it, false) { None } else { Some((it.mask & self.mask != 0).then_some(it.glyph)) };
+        }
+    }
     /// The items that a rule changes: the one at `i` and `count - 1` more, of which number `k` fits `fits(k, glyph)`.
     fn inputs(&self, all: &mut Inputs, i: usize, count: usize, fits: impl Fn(usize, u16) -> Option<bool>) -> Option<()> {
         if count == 0 || count > INPUTS {
@@ -629,7 +642,9 @@ impl<'a> Work<'a> {
                 let place = covered(s.link16(2)?, glyph)?;
                 let set = s.link16(6 + place * 2).filter(|_| place < s.n16(4).unwrap_or_default())?;
                 let mut all = [0; INPUTS];
+                let next = self.following(i);
                 for k in self.budget.count(set.n16(0)?) {
+                    if next.is_some_and(|next| goes_on_otherwise(set, k, next)) { continue; }
                     let l = set.link16(2 + k * 2)?;
                     let count = l.n16(2)?.at();
                     if count == 1 {

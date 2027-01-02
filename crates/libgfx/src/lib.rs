@@ -21,6 +21,7 @@ pub mod diagnostics;
 pub mod matrix;
 pub mod paint;
 mod plain;
+mod price;
 pub mod shapes;
 pub mod stage;
 pub mod surface;

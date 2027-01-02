@@ -10,6 +10,7 @@ use bgl::{pipeline, Instance};
 use crate::blit::{self, Source};
 use crate::color::Color;
 use crate::font;
+use crate::price::Price;
 use crate::shapes;
 use crate::surface::{Box64, Format, Rect, Surface};
 use alloc::vec::Vec;
@@ -399,20 +400,22 @@ impl Canvas<'_> {
     fn pictures(&mut self, list: &[(Picture<'_>, usize, usize)], scale: usize) {
         let s = (scale * self.n) as i64;
         let clip = self.fb.clip_box();
+        // The pixels of one draw.
+        const MOST: Price = Price(1 << 17);
         let mut pending: Vec<Instance> = Vec::new();
-        let (mut source, mut area) = (0u64, 0i64);
+        let (mut source, mut area) = (0u64, Price::NONE);
         let mut flags = 0;
         for (p, x, y) in list {
             let (dx, dy) = (((x - self.origin.0) * self.n) as i64, ((y - self.origin.1) * self.n) as i64);
             let whole = Box64::wide(dx, dy, p.width as i64 * s, p.height as i64 * s);
-            let fragments = (p.width * p.height) as i64 * s * s;
-            if p.cover.is_some() || whole.intersect(&clip) != whole || fragments > 1 << 17 {
+            let fragments = Price::pixels(&whole);
+            if p.cover.is_some() || whole.intersect(&clip) != whole || fragments > MOST {
                 self.picture(p, *x, *y, scale);
                 continue;
             }
-            if p.source.resource() != source || area + fragments > 1 << 17 {
+            if p.source.resource() != source || area + fragments > MOST {
                 self.flush_pictures(&mut pending, source, flags);
-                (source, area, flags) = (p.source.resource(), 0, gpu_abi_opaque(p.source));
+                (source, area, flags) = (p.source.resource(), Price::NONE, gpu_abi_opaque(p.source));
             }
             let mut params = [0u32; 16];
             for (slot, v) in params.iter_mut().zip([dx, dy, p.x as i64, p.y as i64, s]) {

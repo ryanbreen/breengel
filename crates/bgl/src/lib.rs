@@ -15,6 +15,8 @@ pub struct Context {
     handed: core::cell::Cell<bool>,
     clips: Vec<[i32; 4]>,
     bounds: [i32; 4],
+    /// Where the target's first pixel is in the places that the calls are given.
+    origin: [i32; 2],
 }
 #[derive(Clone, Copy)]
 pub struct Fence {
@@ -64,6 +66,7 @@ impl Context {
             handed: core::cell::Cell::new(false),
             clips: Vec::new(),
             bounds: [0; 4],
+            origin: [0; 2],
         })
     }
     pub fn handle(&self) -> u64 {
@@ -72,26 +75,43 @@ impl Context {
     pub fn begin(&mut self, target: u64, width: u32, height: u32) {
         encode::begin(self.out(), target);
         self.bounds = [0, 0, width as i32, height as i32];
+        self.origin = [0; 2];
         self.clips.clear();
+    }
+    /// Until the next `begin` the places that are drawn at are those of a larger picture, of which the target has the part that
+    /// begins at this pixel. Places in a texture stay as they are.
+    pub fn set_origin(&mut self, origin: [i32; 2]) {
+        self.origin = origin;
+    }
+    fn placed(&self, [x0, y0, x1, y1]: [i32; 4]) -> [i32; 4] {
+        let [x, y] = self.origin;
+        [x0.saturating_sub(x), y0.saturating_sub(y), x1.saturating_sub(x), y1.saturating_sub(y)]
     }
     pub fn clear(&mut self, color: u32) {
         encode::clear(self.out(), color);
     }
     pub fn solid(&mut self, color: u32, rectangles: &[[i32; 4]]) {
-        encode::draw(self.out(), pipeline::SOLID, color, rectangles);
+        if self.origin == [0; 2] { return encode::draw(self.out(), pipeline::SOLID, color, rectangles); }
+        let rectangles: Vec<_> = rectangles.iter().map(|r| self.placed(*r)).collect();
+        encode::draw(self.out(), pipeline::SOLID, color, &rectangles);
     }
     pub fn copy(&mut self, texture: u64, instances: &[[i32; 6]]) {
-        encode::draw_sampled(self.out(), pipeline::COPY, texture, instances);
+        if self.origin == [0; 2] { return encode::draw_sampled(self.out(), pipeline::COPY, texture, instances); }
+        let instances: Vec<_> = instances.iter().map(|&[x0, y0, x1, y1, sx, sy]| {
+            let [x0, y0, x1, y1] = self.placed([x0, y0, x1, y1]);
+            [x0, y0, x1, y1, sx, sy]
+        }).collect();
+        encode::draw_sampled(self.out(), pipeline::COPY, texture, &instances);
     }
     pub fn set_clip(&mut self, rect: [i32; 4]) {
         self.clips.clear();
-        self.clips.push(intersect(self.bounds, rect));
+        self.clips.push(intersect(self.bounds, self.placed(rect)));
         self.scissor();
     }
     pub fn push_clip(&mut self, rect: [i32; 4]) {
         self.clips.push(intersect(
             self.clips.last().copied().unwrap_or(self.bounds),
-            rect,
+            self.placed(rect),
         ));
         self.scissor();
     }
@@ -101,11 +121,22 @@ impl Context {
     }
     /// What is drawn until the next target is mixed with what was there by the coverage of these shapes.
     pub fn round_clips(&mut self, shapes: &[[u32; paint::block::SHAPE]]) {
-        paint::encode_clips(self.out(), shapes);
+        if self.origin == [0; 2] { return paint::encode_clips(self.out(), shapes); }
+        let shapes: Vec<_> = shapes.iter().map(|shape| {
+            let mut shape = *shape;
+            moved(&mut shape[..6], self.origin);
+            shape
+        }).collect();
+        paint::encode_clips(self.out(), &shapes);
     }
     /// One `PAINT`. Its rectangles may not overlap.
     pub fn paint(&mut self, source: u32, flags: u32, texture: u64, block: &[u32], rects: &[[i32; 4]]) {
-        paint::encode(self.out(), source, flags, texture, block, rects);
+        if self.origin == [0; 2] { return paint::encode(self.out(), source, flags, texture, block, rects); }
+        let mut block = block.to_vec();
+        moved(&mut block[..6], self.origin);
+        moved(&mut block[paint::block::MATRIX..paint::block::OPACITY], self.origin);
+        let rects: Vec<_> = rects.iter().map(|r| self.placed(*r)).collect();
+        paint::encode(self.out(), source, flags, texture, &block, &rects);
     }
     fn scissor(&mut self) {
         let r = self.clips.last().copied().unwrap_or(self.bounds);
@@ -124,6 +155,11 @@ impl Context {
         data_bytes: u32,
         instances: &[Instance],
     ) {
+        let moved: Vec<Instance>;
+        let instances = if self.origin == [0; 2] { instances } else {
+            moved = instances.iter().map(|i| Instance { rect: self.placed(i.rect), params: draw::moved(pipeline, i.params, self.origin) }).collect();
+            &moved
+        };
         // Only a device that blends the instances of a draw in any order needs them apart.
         if gpu::BLENDS_IN_ORDER || !draw::blended(pipeline) {
             draw::encode(
@@ -249,6 +285,13 @@ impl Context {
         &mut self.words
     }
 }
+/// The six numbers of a matrix from a target's pixels, for the target whose first pixel is at `origin` in those.
+fn moved(matrix: &mut [u32], [x, y]: [i32; 2]) {
+    for row in matrix.chunks_exact_mut(3) {
+        let [a, b, c] = [0, 1, 2].map(|i| f64::from(f32::from_bits(row[i])));
+        row[2] = ((c + a * f64::from(x) + b * f64::from(y)).clamp(-16_777_216.0, 16_777_216.0) as f32).to_bits();
+    }
+}
 impl Drop for Context {
     fn drop(&mut self) {
         let _ = gpu::context_destroy(self.handle);
@@ -363,7 +406,7 @@ mod tests {
     use core::mem::ManuallyDrop;
     #[test]
     fn leaked_cpu_image_and_selected_palette_rows_are_refused_before_upload() {
-        let context = ManuallyDrop::new(Context { handle: 0, words: Vec::new(), handed: core::cell::Cell::new(false), clips: Vec::new(), bounds: [0; 4] });
+        let context = ManuallyDrop::new(Context { handle: 0, words: Vec::new(), handed: core::cell::Cell::new(false), clips: Vec::new(), bounds: [0; 4], origin: [0; 2] });
         let rendered = alloc::vec![17, 34, 51, 255].leak();
         assert_eq!(fixture_upload(DeclaredFixture::table(rendered), &context, 0, [0, 0, 1, 1], 4,
             gpu::abi::upload_source::B8G8R8A8), Err(-gpu::abi::errno::EINVAL));
@@ -374,7 +417,7 @@ mod tests {
     }
     #[test]
     fn split_preserves_overlap_order_and_half_open_edges() {
-        let mut c=ManuallyDrop::new(Context { handle:0,words:Vec::new(),handed:core::cell::Cell::new(false),clips:Vec::new(),bounds:[0,0,16,16] });
+        let mut c=ManuallyDrop::new(Context { handle:0,words:Vec::new(),handed:core::cell::Cell::new(false),clips:Vec::new(),bounds:[0,0,16,16], origin: [0; 2] });
         let instances:Vec<_>=[[0,0,4,4],[4,0,8,4],[3,0,5,4],[8,0,10,4]].into_iter()
             .map(|rect|Instance {rect,params:[0;16]}).collect();
         c.draw_apart(pipeline::OVER,0,1,0,0,&instances);
@@ -387,7 +430,7 @@ mod tests {
     }
     #[test]
     fn text_sized_disjoint_batch_remains_one_draw() {
-        let mut c=ManuallyDrop::new(Context {handle:0,words:Vec::new(),handed:core::cell::Cell::new(false),clips:Vec::new(),bounds:[0,0,16384,4]});
+        let mut c=ManuallyDrop::new(Context {handle:0,words:Vec::new(),handed:core::cell::Cell::new(false),clips:Vec::new(),bounds:[0,0,16384,4], origin: [0; 2]});
         let instances:Vec<_>=(0..65536).map(|n|Instance {rect:[n%16384,n/16384,n%16384+1,n/16384+1],params:[0;16]}).collect();
         c.draw_apart(pipeline::OVER,0,1,0,0,&instances);
         assert_eq!(c.words[9],65536);

@@ -24,6 +24,7 @@ mod face;
 mod glyf;
 mod indic;
 mod layout;
+mod pieces;
 mod shape;
 mod unicode;
 mod vary;
