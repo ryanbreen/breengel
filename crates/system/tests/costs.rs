@@ -76,6 +76,10 @@ fn make(side: u32) -> Made {
     made
 }
 
+/// Begin in `target`.
+fn into(words: &mut [u32], target: u64) {
+    (words[2], words[3]) = (target as u32, (target >> 32) as u32);
+}
 /// What was measured was drawn: some devices tell of a failure only to who reads.
 fn drawn(made: &Made) {
     for target in made.large.into_iter().chain(made.small) {
@@ -239,6 +243,7 @@ pub fn costliest(side: u32, wanted: Option<&str>) -> Duration {
         for _ in 0..3 {
             let began = Instant::now();
             let (error, sent) = gpu::submit(made.context, &words);
+            if error == -errno::ENOMEM { break; }
             let encoded = began.elapsed();
             let waited = if error == 0 { gpu::wait(made.context, sent.fence, u64::MAX).0 } else { error };
             times.push((began.elapsed(), encoded));
@@ -248,6 +253,10 @@ pub fn costliest(side: u32, wanted: Option<&str>) -> Duration {
             assert_eq!(waited, 0, "{what}");
         }
         drawn(&made);
+        if times.is_empty() {
+            println!("{count:>8} {what}: there is no memory for so much");
+            continue;
+        }
         times.sort();
         let (all, encoded) = times[1];
         slowest = slowest.max(all);
@@ -317,7 +326,7 @@ pub fn pipelines(side: u32) {
                 for part in words.chunks(step) {
                     // Each turn is a pass of its own: in one, the device leaves out what a later draw covers.
                     let mut part = part.to_vec();
-                    part[2] = made.large[turn as usize % 2] as u32;
+                    into(&mut part, made.large[turn as usize % 2]);
                     let (error, sent) = gpu::submit(made.context, &part);
                     assert_eq!(error, 0, "{sent:?}");
                     fence = sent.fence;
@@ -435,7 +444,7 @@ pub fn painted(side: u32) {
             for turn in 0..TURNS {
                 for part in parts {
                     let mut part = part.clone();
-                    part[2] = made.large[turn as usize % 2] as u32;
+                    into(&mut part, made.large[turn as usize % 2]);
                     let (error, sent) = gpu::submit(made.context, &part);
                     assert_eq!(error, 0, "{sent:?}");
                     fence = sent.fence;
