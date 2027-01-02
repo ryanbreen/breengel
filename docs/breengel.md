@@ -1181,10 +1181,10 @@ one, and the two talk over one line, a `UnixStream`. The helper gets its end fro
 
 After `shut_off()` returns `Ok`, and for as long as the process lives:
 
-- It opens no file, no folder, and no socket. Each try ends with error 24, too many open files.
+- It opens no file, no folder, and no socket. Each try ends with error 24, too many open files, or on Breenix with error 1, not permitted.
 - It starts no other process.
 - What was open stays open: the line, a file, and memory, mapped files among it.
-- It can still do what needs no descriptor and the sandbox allows: ask for the size of a file of the system, and make or remove an empty folder in its own
+- On macOS it can still do what needs no descriptor and the sandbox allows: ask for the size of a file of the system, and make or remove an empty folder in its own
   container, `~/Library/Containers/ID`.
 
 On macOS two parts of the system do this together. The App Sandbox comes with the signature, and holds from the first instruction: no network, none
@@ -1198,7 +1198,13 @@ ended when it makes that call, so BreenGL does not use it.
 `breengel-bundle PACKAGE --helper HELPER` builds the package `HELPER`, puts it into `Contents/Helpers/HELPER.app` with the identifier
 `ID.HELPER`, and signs it with the App Sandbox and no other right. `crates/example-helper` is one: it tries the same thirteen things before and
 after `shut_off()`, and `breengel-example --helper` prints what came of them. The first start of a helper on a Mac takes about 0.2 seconds,
-in which the system makes its container, and a later one about 15 ms. Breenix has no such call yet, and there `shut_off` returns `ENOSYS`.
+in which the system makes its container, and a later one about 15 ms.
+
+On Breenix `shut_off()` gives the process `PR_SET_NO_NEW_PRIVS` and a seccomp filter, and the threads that run already get both with the one
+that calls. The filter is a list of what is allowed, in `breenix/system/src/confine.rs`, and every other call ends with `EPERM`: reading, writing, and
+polling what is open, with descriptors that come over a line among it, memory and shared memory that is mapped from such a descriptor and never to be executed, threads, locks, clocks, and
+the end of the process. It sends signals only to itself. Nothing has to be signed, so a helper beside the program is shut off too.
+`breenix/system/examples/shut_off.rs` tries each call by its number, and the allowed ones with what they may not have.
 
 ## 29. What the system shows for a window, and hands to it
 

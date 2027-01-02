@@ -9,7 +9,7 @@
 //! fn main() -> std::io::Result<()> {
 //!     let mut line = breengel::helper::line()?;
 //!     // Fonts, and whatever else it needs, are opened here.
-//!     breengel::helper::shut_off().expect("signed by breengel-bundle --helper");
+//!     breengel::helper::shut_off().expect("on macOS, signed by breengel-bundle --helper");
 //!     let mut file = Vec::new();
 //!     line.read_to_end(&mut file)?;
 //!     line.write_all(b"what it found")
@@ -27,7 +27,7 @@
 //! ```
 //!
 //! `breengel-bundle PACKAGE --helper my-helper` builds the helper, puts it into the application, and signs it with the
-//! App Sandbox. Nothing of it is on Breenix yet.
+//! App Sandbox. On Breenix the helper stands beside the program, and needs no signature.
 
 use std::io;
 use std::os::fd::{AsFd, OwnedFd};
@@ -58,8 +58,8 @@ impl Drop for Helper {
     }
 }
 
-/// Start the helper of that name: the one in this application, or, for a program that `cargo run` started, the one
-/// that stands beside it, which is not signed, and cannot shut itself off.
+/// Start the helper of that name: the one in this application, or else the one that stands beside the program. On
+/// macOS that is for a program that `cargo run` started. It is not signed there, and cannot shut itself off.
 pub fn start(name: &str) -> io::Result<Helper> {
     let own = std::env::current_exe()?;
     let (ours, theirs) = UnixStream::pair()?;

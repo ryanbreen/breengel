@@ -5,6 +5,8 @@
 //! own functions, so that a command stream, a commit, and an event take the path that they always took.
 
 pub mod clipboard;
+#[doc(hidden)]
+pub mod confine;
 pub mod desktop;
 pub mod drag;
 pub mod folders;
@@ -25,17 +27,13 @@ pub use shared::{counting, memory, slot, tree_page};
 
 /// The running process.
 pub mod process {
+    pub use crate::confine::shut_off;
     pub use libbreenix::process::*;
 
     /// On another system, where tests of Breenix's run, a call of its kernel would end the test.
     #[cfg(not(target_os = "breenix"))]
     pub fn getpid() -> Result<libbreenix::types::Pid, libbreenix::error::Error> {
         Ok(libbreenix::types::Pid::from_raw(std::process::id().into()))
-    }
-
-    /// Breenix has no such call yet.
-    pub fn shut_off() -> Result<(), libbreenix::error::Error> {
-        Err(libbreenix::errno::Errno::ENOSYS.into())
     }
 }
 
