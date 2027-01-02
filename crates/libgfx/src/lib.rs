@@ -14,6 +14,7 @@ pub use libgfx_pixel::{alpha, color};
 
 pub mod bitmap_font;
 pub mod blit;
+mod colored;
 mod device;
 pub mod font;
 pub mod diagnostics;

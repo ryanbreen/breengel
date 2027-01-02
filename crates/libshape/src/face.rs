@@ -1,5 +1,6 @@
 //! A font as it is shaped and drawn: one face of a file, at one place on its axes.
 
+use alloc::string::String;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 
@@ -47,8 +48,23 @@ struct Map {
     selectors: u32,
 }
 
+/// The bytes of a file: its own, or what the caller holds.
+enum Bytes {
+    Own(Arc<[u8]>),
+    Lent(Arc<dyn AsRef<[u8]> + Send + Sync>),
+}
+impl core::ops::Deref for Bytes {
+    type Target = [u8];
+    fn deref(&self) -> &[u8] {
+        match self {
+            Self::Own(d) => d,
+            Self::Lent(d) => (**d).as_ref(),
+        }
+    }
+}
+
 pub(crate) struct File {
-    data: Arc<[u8]>,
+    data: Bytes,
     tables: [(u32, u32); TABLES.len()],
     units: u16,
     glyphs: u16,
@@ -66,7 +82,8 @@ pub(crate) struct File {
 #[derive(Clone)]
 pub struct Face {
     pub(crate) file: Arc<File>,
-    place: Arc<[f32]>,
+    pub(crate) place: Arc<[f32]>,
+    pub(crate) palette: u16,
     id: u64,
 }
 
@@ -79,7 +96,13 @@ impl Face {
 
     /// Read face `index` of a file. What is wrong in one glyph or one rule of it is found later, and leaves out only that.
     pub fn parse(data: impl Into<Arc<[u8]>>, index: u32) -> Result<Self, FontError> {
-        let data = data.into();
+        Self::read(Bytes::Own(data.into()), index)
+    }
+    /// The same over bytes that are held elsewhere, as those of a file that is mapped. They must not change.
+    pub fn over(data: Arc<dyn AsRef<[u8]> + Send + Sync>, index: u32) -> Result<Self, FontError> {
+        Self::read(Bytes::Lent(data), index)
+    }
+    fn read(data: Bytes, index: u32) -> Result<Self, FontError> {
         let d = Data(&data);
         let first = if d.tag(0) == Some(*b"ttcf") {
             if index >= Self::count(&data) { return Err(FontError::BadTable(*b"ttcf")); }
@@ -113,7 +136,7 @@ impl Face {
         let cff = Cff::parse(table(b"CFF2"), true).or_else(|| Cff::parse(table(b"CFF "), false));
         let (gsub, gpos) = (Table::parse(table(b"GSUB"), false), Table::parse(table(b"GPOS"), true));
         let place: Arc<[f32]> = Arc::from(&[][..]);
-        Ok(Self { file: Arc::new(File { tables, units, glyphs, advances, first: first as u32, map, axes, cff, gsub, gpos, data }), place, id: next_id() })
+        Ok(Self { file: Arc::new(File { tables, units, glyphs, advances, first: first as u32, map, axes, cff, gsub, gpos, data }), place, palette: 0, id: next_id() })
     }
 
     /// The ways in which this font can be varied.
@@ -126,7 +149,7 @@ impl Face {
         if place.iter().all(|&v| v == 0.0) {
             place.clear();
         }
-        Self { file: self.file.clone(), place: place.into(), id: next_id() }
+        Self { file: self.file.clone(), place: place.into(), palette: self.palette, id: next_id() }
     }
 
     pub(crate) fn table(&self, tag: &Tag) -> Data<'_> {
@@ -153,6 +176,31 @@ impl Face {
         let head = d.from(self.file.first as usize)?;
         let record = (0..usize::from(head.u16(4)?)).find_map(|k| head.part(12 + k * 16, 16).filter(|r| r.tag(0) == Some(*tag)))?;
         d.part(record.u32(8)? as usize, record.u32(12)? as usize).map(|t| t.0)
+    }
+
+    /// One of the font's names by its number in the table `name`, in English where it has that: 1 is its family, 2 its style, 4 both, 6 its
+    /// PostScript name, and 16 and 17 a family and a style without the limits of the first two.
+    pub fn name(&self, number: u16) -> Option<String> {
+        let d = Data(self.raw(b"name")?);
+        let text = d.from(d.u16(4)?.into())?;
+        let mut best: Option<(u8, String)> = None;
+        for i in 0..usize::from(d.u16(2)?) {
+            let Some(r) = d.part(6 + i * 12, 12) else { break };
+            let field = |i: usize| r.u16(i * 2).unwrap_or(0);
+            if field(3) != number { continue; }
+            // How good each is: the two of Unicode, in English first, and then Apple's old one.
+            let (wide, rank) = match (field(0), field(1), field(2)) {
+                (3, 0 | 1 | 10, 0x409) => (true, 4),
+                (0, ..) => (true, 3),
+                (3, 0 | 1 | 10, _) => (true, 1),
+                (1, 0, 0) => (false, 2),
+                _ => continue,
+            };
+            let Some(Data(bytes)) = text.part(field(5).into(), field(4).into()).filter(|_| best.as_ref().is_none_or(|b| b.0 < rank)) else { continue };
+            let name = if wide { char::decode_utf16(bytes.chunks_exact(2).map(|b| u16::from_be_bytes([b[0], b[1]]))).map(|c| c.unwrap_or('\u{fffd}')).collect() } else if bytes.is_ascii() { bytes.iter().map(|&b| b as char).collect() } else { continue };
+            best = Some((rank, name));
+        }
+        best.map(|b| b.1)
     }
 
     /// The glyph of a character, or `None` where the font has none.
@@ -295,6 +343,12 @@ impl Outlines for Face {
             }
             None => glyf::outline(self, glyph, path),
         }
+    }
+    fn has_colors(&self) -> bool {
+        self.is_colored()
+    }
+    fn color(&self, glyph: u32, pixels: f32, ink: libfont::color::Color) -> Option<libfont::color::Colored<'_>> {
+        u16::try_from(glyph).ok().filter(|&g| g < self.file.glyphs && self.is_colored()).and_then(|g| self.colored(g, pixels, ink))
     }
 }
 impl core::fmt::Debug for Face {

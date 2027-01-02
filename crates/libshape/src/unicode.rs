@@ -37,15 +37,11 @@ pub(crate) struct Record(&'static [u8]);
 
 /// The general categories that are asked for, by their places in `unicode.py`.
 pub(crate) mod gc {
-    pub const UNASSIGNED: u8 = 0;
     pub const LO: u8 = 5;
     pub const MN: u8 = 6;
-    pub const MC: u8 = 7;
     pub const ME: u8 = 8;
-    pub const PO: u8 = 18;
     pub const SC: u8 = 20;
     pub const SO: u8 = 22;
-    pub const ZS: u8 = 23;
 }
 /// The joining types of Arabic and its kin.
 pub(crate) mod joining {
@@ -95,8 +91,6 @@ pub(crate) mod syllabic {
     pub const VOWEL_INDEPENDENT: u8 = 36;
 }
 pub(crate) mod positional {
-    pub const NA: u8 = 0;
-    pub const RIGHT: u8 = 1;
     pub const LEFT: u8 = 2;
     pub const VISUAL_LEFT: u8 = 3;
     pub const LEFT_RIGHT: u8 = 4;
@@ -304,7 +298,7 @@ mod tests {
         assert_eq!((decomposed(0xac01), composed(0xac00, 0x11a8)), (Some((0xac00, 0x11a8)), Some(0xac01)));
         assert_eq!(mirrored(0x28), Some(0x29));
         assert_eq!(bracket(0x5d), Some((0x5b, false)));
-        assert_eq!(of(0x10_ffff).category(), gc::UNASSIGNED);
+        assert_eq!(of(0x10_ffff).category(), 0);
         assert_eq!(syllabic::VOWEL_INDEPENDENT, of(0x905).syllabic());
         assert_eq!(positional::OVERSTRUCK, of(0x1cd4).positional());
     }

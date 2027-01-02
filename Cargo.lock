@@ -69,7 +69,9 @@ name = "breengel-system"
 version = "0.1.0"
 dependencies = [
  "breengel-stream",
+ "libgfx",
  "libgfx-ref",
+ "libimg",
  "libshape",
 ]
 
@@ -83,7 +85,9 @@ version = "0.1.0"
 dependencies = [
  "breengel-system",
  "libgfx",
+ "libimg",
  "libjson",
+ "libshape",
 ]
 
 [[package]]

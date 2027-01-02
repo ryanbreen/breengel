@@ -12,9 +12,12 @@
 extern crate alloc;
 
 mod aat;
+mod bidi;
 mod cff;
 mod clusters;
+mod color;
 mod data;
+mod emoji;
 mod face;
 mod glyf;
 mod indic;
@@ -26,8 +29,10 @@ mod vary;
 /// A name of four letters, as fonts have them for tables, scripts, languages, features, and axes.
 pub type Tag = [u8; 4];
 
+pub use bidi::{reorder, scripts, Levels, Run};
+pub use emoji::emoji;
 pub use face::{Face, FontError, Metrics};
-pub use libfont::path;
+pub use libfont::{color as colors, path};
 pub use shape::{language, Feature, Glyph, Plan};
 pub use unicode::{category, Script};
 pub use vary::Axis;

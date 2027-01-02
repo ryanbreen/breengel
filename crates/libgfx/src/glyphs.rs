@@ -142,7 +142,7 @@ fn shifted(lines: &mut [LineSegment], x: i64, y: i64) {
 
 /// Draw glyphs of one font and size in one color, each at its own place to a quarter of a pixel. Level text has its
 /// baseline on a whole pixel, as all text here has, and turned or slanted text a quarter of a pixel down too. Glyphs that
-/// are broken are left out.
+/// are broken are left out, and those that have colors of their own, as emoji, are drawn in them.
 pub fn draw_glyphs(fb: &mut Surface, font: &dyn Outlines, size: f32, glyphs: &[Glyph], color: impl Into<Rgba>) {
     let color = color.into();
     let em = font.em();
@@ -158,6 +158,11 @@ pub fn draw_glyphs(fb: &mut Surface, font: &dyn Outlines, size: f32, glyphs: &[G
     let level = m.is_level();
     let clip = fb.clip_box();
     if clip.is_empty() { return; }
+    let plain;
+    let glyphs = if gpu::PAINTS && font.has_colors() {
+        plain = crate::colored::draw(fb, font, size, glyphs, color);
+        &plain[..]
+    } else { glyphs };
     // Nothing of a glyph is farther from its origin than some ems.
     let reach = 4.0 * f64::from(size) * matrix::sqrt((a * a + b * b).max(c * c + d * d)) + 2.0;
     let near = |x: f64, y: f64| x > clip.x0 as f64 - reach && x < clip.x1 as f64 + reach && y > clip.y0 as f64 - reach && y < clip.y1 as f64 + reach;
@@ -409,7 +414,7 @@ pub fn fill_path(fb: &mut Surface, path: &Path, rule: Rule, fill: Fill<'_>, styl
         return once(fb, color);
     }
     let bounds = crate::surface::Rect { x: seen.x0 as i32, y: seen.y0 as i32, w: (seen.x1 - seen.x0) as i32, h: (seen.y1 - seen.y0) as i32 };
-    fb.group(bounds, style, &[], |layer| {
+    fb.isolated(bounds, style, &[], |layer| {
         // The paint over all of it, in the matrix's own units, and then only as much as the path has of each pixel.
         let Some(back) = layer.matrix().inverse() else { return };
         let (x0, y0) = (f64::from(bounds.x) - 1.0, f64::from(bounds.y) - 1.0);

@@ -187,6 +187,16 @@ pub trait Outlines {
     fn em(&self) -> f32;
     /// Put the glyph's outline into `path`, with y up. An error is for one that is broken; a space has an empty one.
     fn outline(&self, glyph: u32, path: &mut Path) -> Result<(), FontError>;
+    /// Whether `color` may have something for any glyph.
+    fn has_colors(&self) -> bool {
+        false
+    }
+    /// What the glyph has in place of its outline, when it has colors of its own. `pixels` is how large an em is drawn,
+    /// and `ink` the color of the text, which a part of the glyph may have.
+    fn color(&self, glyph: u32, pixels: f32, ink: crate::color::Color) -> Option<crate::color::Colored<'_>> {
+        let _ = (glyph, pixels, ink);
+        None
+    }
 }
 
 /// The next number for `Outlines::id`.

@@ -520,7 +520,8 @@ impl Plan {
     }
     /// Put marks on one letter in their canonical order, or in the one that fonts of a script expect.
     fn sort_marks(&self, items: &mut [Item]) {
-        let engine = self.engine;
+        // Fonts with tables of Apple expect this order of Hebrew too.
+        let engine = if self.script.name() == *b"Hebr" { Engine::Hebrew } else { self.engine };
         let class = |c: u32| -> u8 {
             let class = unicode::of(c).class();
             match engine {
@@ -733,6 +734,14 @@ fn universal(name: &Tag) -> bool {
         | b"Java" | b"Kali" | b"Kawi" | b"Khar" | b"Khoj" | b"Kits" | b"Krai" | b"Kthi" | b"Lana" | b"Lepc" | b"Limb" | b"Mahj" | b"Maka" | b"Marc" | b"Medf" | b"Modi" | b"Mtei" | b"Mult" | b"Nagm" | b"Nand"
         | b"Newa" | b"Hmnp" | b"Hmng" | b"Onao" | b"Plrd" | b"Rjng" | b"Saur" | b"Shrd" | b"Sidd" | b"Sind" | b"Soyo" | b"Sund" | b"Sunu" | b"Sylo" | b"Tagb" | b"Takr" | b"Tale" | b"Tavt" | b"Tayo" | b"Tfng"
         | b"Tglg" | b"Tirh" | b"Tnsa" | b"Todr" | b"Tols" | b"Toto" | b"Tutg" | b"Vith" | b"Wcho" | b"Yezi" | b"Zanb" | b"Cpmn" | b"Elym")
+}
+impl Script {
+    /// Its letters change with what is beside them, or are not in the order in which they are drawn, so that its text has to be
+    /// shaped by a `Plan`: one glyph for each letter, from left to right, does not show it.
+    pub fn is_complex(self) -> bool {
+        let name = self.name();
+        self.is_right_to_left() || universal(&name) || indic::script(&name).is_some() || matches!(&name, b"Thai" | b"Laoo" | b"Khmr" | b"Mymr")
+    }
 }
 /// OpenType's names of a script, the newest first, and then what a font may have for all scripts.
 fn tags(name: &Tag) -> Vec<Tag> {

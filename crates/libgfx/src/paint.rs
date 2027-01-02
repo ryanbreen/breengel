@@ -506,6 +506,18 @@ impl Surface {
     /// Draw what `draw` draws as one picture, in this surface's own coordinates, and put that down by `style`. Only
     /// what lies in `bounds`, which are pixels, and in the clip is kept. Clips and the matrix hold inside too.
     pub fn group<R>(&mut self, bounds: Rect, style: Style, filters: &[Filter], draw: impl FnOnce(&mut Surface) -> R) -> R {
+        if style == Style::PLAIN && filters.is_empty() {
+            // Drawn together or one by one, it is the same.
+            self.push_clip(bounds);
+            let result = draw(self);
+            self.pop_clip();
+            return result;
+        }
+        self.isolated(bounds, style, filters, draw)
+    }
+
+    /// The same where what is drawn does not go on what is here even with a plain style, as when a part is taken away.
+    pub(crate) fn isolated<R>(&mut self, bounds: Rect, style: Style, filters: &[Filter], draw: impl FnOnce(&mut Surface) -> R) -> R {
         let reach = filters.iter().map(|f| match f {
             Filter::Blur(sigma) => REACH * sigma,
             Filter::Shadow { x, y, sigma, .. } => x.abs().max(y.abs()) + REACH * sigma,
@@ -516,8 +528,8 @@ impl Surface {
         let wide = Box64 { x0: seen.x0 - reach, y0: seen.y0 - reach, x1: seen.x1 + reach, y1: seen.y1 + reach };
         // What is drawn beyond the clip may come into it by a filter. What is beyond the surface is not known.
         let inside = Box64::of(bounds.x, bounds.y, bounds.w, bounds.h).intersect(&wide).intersect(&all);
-        if (style == Style::PLAIN && filters.is_empty()) || inside.is_empty() || !gpu::PAINTS {
-            if !gpu::PAINTS && (style != Style::PLAIN || !filters.is_empty()) { self.fail(-abi::errno::ENODEV); }
+        if inside.is_empty() || !gpu::PAINTS {
+            if !gpu::PAINTS { self.fail(-abi::errno::ENODEV); }
             self.push_clip(bounds);
             let result = draw(self);
             self.pop_clip();

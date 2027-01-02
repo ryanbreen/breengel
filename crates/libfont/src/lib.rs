@@ -12,6 +12,7 @@
 extern crate alloc;
 
 pub mod cache;
+pub mod color;
 pub mod crossings;
 pub mod error;
 pub mod float;

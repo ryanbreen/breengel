@@ -32,17 +32,10 @@ pub(crate) mod cat {
     pub const ABOVE: u8 = 16;
     pub const BELOW: u8 = 17;
     pub const MEDIAL_PRE: u8 = 20;
-    pub const MEDIAL_ABOVE: u8 = 21;
-    pub const MEDIAL_BELOW: u8 = 22;
     pub const MEDIAL_POST: u8 = 23;
     pub const VOWEL_PRE: u8 = 24;
-    pub const VOWEL_ABOVE: u8 = 25;
-    pub const VOWEL_BELOW: u8 = 26;
     pub const VOWEL_POST: u8 = 27;
     pub const MARK_PRE: u8 = 28;
-    pub const MARK_ABOVE: u8 = 29;
-    pub const MARK_BELOW: u8 = 30;
-    pub const MARK_POST: u8 = 31;
     pub const FINAL_ABOVE: u8 = 32;
     pub const FINAL_BELOW: u8 = 33;
     pub const FINAL_POST: u8 = 34;

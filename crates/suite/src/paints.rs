@@ -3,6 +3,7 @@
 //! the sum over every pixel that counts, and a blend by W3C's formulas. They allow the error that section 26 states.
 
 use crate::*;
+use libfont::color::{Act, Colored, Extend, Paint, Stop as Part};
 use libfont::path::{Outlines, Path, Step};
 use libgfx::blit::{self, Layout, Texture};
 use libgfx::glyphs::{self, Glyph, Rule};
@@ -24,6 +25,7 @@ pub const PAINT: &[Case] = &[
     case("glyphs", "glyphs at each quarter of a pixel, turned, large, and with alpha", glyph_places),
     case("glyph-pages", "the glyphs that are kept stay within their pages, and come back right", glyph_pages),
     case("paths", "paths by both rules, with a color, a gradient, and a blend mode", paths),
+    case("color-glyphs", "glyphs with colors of their own: layers, gradients of each kind, groups, and pictures", color_glyphs),
     case("whole-screen", "a page's paints over 5120 x 2880, in one part each", whole_screen),
 ];
 
@@ -766,6 +768,12 @@ fn paths() -> CaseResult {
             near(what, &s, 18.0, |x, y| over(premultiplied(ink), want[y * w + x], px(paper(x, y))))?;
         }
     }
+    // A gradient in the plain style leaves what is beside the path as it was.
+    let mut s = painted(W, H, false, paper)?;
+    let stops = [Stop { at: 0.0, color: Rgba::new(255, 200, 0, 255) }, Stop { at: 1.0, color: Rgba::new(0, 90, 255, 255) }];
+    let box_ = Path::polygon(&[[10.0, 10.0], [50.0, 10.0], [50.0, 40.0], [10.0, 40.0]]);
+    glyphs::fill_path(&mut s, &box_, Rule::NonZero, Fill::Linear { from: [0.0, 0.0], to: [96.0, 0.0], stops: &stops, repeat: false }, Style::PLAIN);
+    near("a box as a path, of a gradient", &s, 3.0, |x, y| if (10..50).contains(&x) && (10..40).contains(&y) { stopped(&stops, false, (x as f64 + 0.5) / 96.0) } else { px(paper(x, y)) })?;
     let half = Rgba::new(200, 30, 60, 150);
     for (what, path, rule) in [("a star", &star, Rule::NonZero), ("a hollow star", &star, Rule::EvenOdd), ("a heart", &heart, Rule::NonZero)] {
         let want = filled(&cut(path, [1.0, 0.0, 0.0, 0.0, 1.0, 0.0]), W, H, rule == Rule::EvenOdd);
@@ -784,4 +792,96 @@ fn paths() -> CaseResult {
         })?;
     }
     Ok(())
+}
+
+/// A font of glyphs with colors, one unit of which is a pixel at size 100.
+struct Painted {
+    id: u64,
+    png: Vec<u8>,
+}
+impl Painted {
+    fn corners(x0: f32, y0: f32, x1: f32, y1: f32) -> Path {
+        Path::polygon(&[[x0, y0], [x1, y0], [x1, y1], [x0, y1]])
+    }
+    fn acts(glyph: u32) -> Vec<Act> {
+        const SAME: [f32; 6] = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0];
+        let whole = || Some(Self::corners(0.0, 0.0, 40.0, 40.0));
+        let fill = |paint: Paint, matrix: [f32; 6]| Act::Fill { path: whole(), paint, matrix };
+        let stops = || vec![Part { at: 0.0, color: [250, 10, 20, 255] }, Part { at: 1.0, color: [0, 120, 240, 255] }];
+        match glyph {
+            1 => vec![fill(Paint::Color([200, 30, 60, 255]), SAME), Act::Fill { path: Some(Self::corners(10.0, 10.0, 30.0, 20.0)), paint: Paint::Color([0, 200, 90, 128]), matrix: SAME }],
+            2 => vec![fill(Paint::Color([200, 100, 60, 255]), SAME), Act::Begin, Act::Fill { path: None, paint: Paint::Color([0, 128, 255, 255]), matrix: SAME }, Act::Keep(Self::corners(20.0, 5.0, 40.0, 25.0)), Act::End(blend::MULTIPLY)],
+            // The matrix is for the paint alone: twice as long, and from 10 on.
+            3 => vec![fill(Paint::Linear { from: [0.0, 0.0], to: [10.0, 0.0], stops: stops(), extend: Extend::Reflect }, [2.0, 0.0, 10.0, 0.0, 1.0, 0.0])],
+            4 => vec![fill(Paint::Radial { from: ([20.0, 15.0], 5.0), to: ([20.0, 15.0], 30.0), stops: stops(), extend: Extend::Pad }, SAME)],
+            5 => vec![fill(Paint::Sweep { center: [20.0, 20.0], stops: stops(), extend: Extend::Pad }, SAME)],
+            _ => vec![fill(Paint::Radial { from: ([14.0, 20.0], 0.0), to: ([20.0, 20.0], 20.0), stops: stops(), extend: Extend::Pad }, SAME)],
+        }
+    }
+}
+impl Outlines for Painted {
+    fn id(&self) -> u64 { self.id }
+    fn em(&self) -> f32 { 100.0 }
+    fn outline(&self, _: u32, path: &mut Path) -> Result<(), libfont::error::FontError> {
+        *path = Self::corners(0.0, 0.0, 40.0, 40.0);
+        Ok(())
+    }
+    fn has_colors(&self) -> bool { true }
+    fn color(&self, glyph: u32, _: f32, ink: libfont::color::Color) -> Option<Colored<'_>> {
+        match glyph {
+            0 => None,
+            1..=6 => Some(Colored::Acts(Self::acts(glyph), [0.0, 0.0, 40.0, 40.0])),
+            7 => Some(Colored::Acts(vec![Act::Fill { path: Some(Self::corners(0.0, 0.0, 40.0, 40.0)), paint: Paint::Color(ink), matrix: [1.0, 0.0, 0.0, 0.0, 1.0, 0.0] }], [0.0, 0.0, 40.0, 40.0])),
+            _ => Some(Colored::Picture { png: &self.png, left: 0.0, bottom: -4.0, scale: 5.0 }),
+        }
+    }
+}
+
+fn color_glyphs() -> CaseResult {
+    // A picture of 8 x 8 whose rows differ.
+    let dot = |x: usize, y: usize| [(x * 30) as u8, (y * 30) as u8, 90, 255];
+    let image = libimg::png::Image { width: 8, height: 8, pixels: (0..64).flat_map(|i| dot(i % 8, i / 8)).collect() };
+    let png = libimg_encode::encode(&image).map_err(|e| CaseError(format!("{e:?}")))?;
+    let font = Painted { id: libfont::path::next_id(), png };
+    let mix = |t: f64| { let t = t.clamp(0.0, 1.0); [20.0 + 220.0 * t, 10.0 + 110.0 * t, 250.0 - 250.0 * t, 255.0] };
+    for glyph in 0..=8u32 {
+        // At (8, 56), and so from row 16 to row 56.
+        let want = |x: usize, y: usize| -> Px {
+            let (u, v) = (x as f64 + 0.5 - 8.0, 56.0 - (y as f64 + 0.5));
+            let inside = |x0: f64, y0: f64, x1: f64, y1: f64| u > x0 && u < x1 && v > y0 && v < y1;
+            if glyph == 8 {
+                if !inside(0.0, -4.0, 40.0, 36.0) { return px(paper(x, y)); }
+                return dot((u / 5.0) as usize, ((36.0 - v) / 5.0) as usize).map(f64::from);
+            }
+            if !inside(0.0, 0.0, 40.0, 40.0) { return px(paper(x, y)); }
+            match glyph {
+                1 if inside(10.0, 10.0, 30.0, 20.0) => over(premultiplied(Rgba::new(0, 200, 90, 128)), 1.0, [60.0, 30.0, 200.0, 255.0]),
+                1 => [60.0, 30.0, 200.0, 255.0],
+                2 if inside(20.0, 5.0, 40.0, 25.0) => [60.0, 100.0 * 128.0 / 255.0, 0.0, 255.0],
+                2 => [60.0, 100.0, 200.0, 255.0],
+                3 => mix({ let t = ((u - 10.0) / 20.0).rem_euclid(2.0); if t > 1.0 { 2.0 - t } else { t } }),
+                4 => mix(((u - 20.0).hypot(v - 15.0) - 5.0) / 25.0),
+                5 => mix((v - 20.0).atan2(u - 20.0).rem_euclid(std::f64::consts::TAU) / std::f64::consts::TAU),
+                6 => {
+                    // The circle through this point: its middle is at 14 + 6 t, and its radius is 20 t.
+                    let (p, q) = (u - 14.0, v - 20.0);
+                    let (a, b, c) = (36.0 - 400.0, -12.0 * p, p * p + q * q);
+                    mix((-b - (b * b - 4.0 * a * c).sqrt()) / (2.0 * a))
+                }
+                // One without colors is drawn in that of the text, and so is a part that asks for it.
+                _ => [30.0, 20.0, 10.0, 255.0],
+            }
+        };
+        for turn in 0..2 {
+            let mut s = painted(W, H, false, paper)?;
+            s.batch(|s| glyphs::draw_glyphs(s, &font, 100.0, &[Glyph { id: glyph, x: 8.2, y: 56.0 }], Rgba::new(10, 20, 30, 255)));
+            // The jump where a turn begins again, and the corners of pixels in the picture, are mixed.
+            let by = match glyph { 0 => 70.0, 5 => 130.0, 6 => 14.0, 8 => 31.0, _ => 4.0 };
+            near(&format!("glyph {glyph}, {turn}"), &s, by, want)?;
+        }
+    }
+    // Faint text has faint pictures too.
+    let mut s = painted(W, H, false, paper)?;
+    glyphs::draw_glyphs(&mut s, &font, 100.0, &[Glyph { id: 1, x: 8.0, y: 56.0 }], Rgba::new(10, 20, 30, 100));
+    near("a faint glyph", &s, 3.0, |x, y| if (8..18).contains(&x) && (16..56).contains(&y) { over([60.0, 30.0, 200.0, 255.0], 100.0 / 255.0, px(paper(x, y))) } else if (8..48).contains(&x) && (16..56).contains(&y) { let mut g = [0.0; 4]; if (18..38).contains(&x) && (36..46).contains(&y) { g = over(premultiplied(Rgba::new(0, 200, 90, 128)), 1.0, [60.0, 30.0, 200.0, 255.0]); } if g[3] == 0.0 { g = [60.0, 30.0, 200.0, 255.0]; } over(g, 100.0 / 255.0, px(paper(x, y))) } else { px(paper(x, y)) })
 }

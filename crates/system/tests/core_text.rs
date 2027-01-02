@@ -7,6 +7,8 @@
 //!     cargo test --release -p breengel-system --test core_text -- --ignored --nocapture
 //!
 //! `ONLY` picks tests by a part of a font's file or a script, `SHOW` prints so many differences of each, and `FONTS` is a folder of more fonts.
+//! With `MADE` the words are made of any letters and signs of a script, which no language may have,
+//! and `WORDS` gives some by their characters, as `5e9,5c1+5d0`.
 #![cfg(target_os = "macos")]
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -38,12 +40,15 @@ unsafe extern "C" {
     static kCTLanguageAttributeName: Ref;
     static kCTTrackingAttributeName: Ref;
     fn CTFontManagerCreateFontDescriptorsFromURL(url: Ref) -> Ref;
+    fn CTFontDescriptorCreateWithAttributes(attributes: Ref) -> Ref;
     fn CTFontDescriptorCreateCopyWithAttributes(descriptor: Ref, attributes: Ref) -> Ref;
     fn CTFontCreateWithFontDescriptor(descriptor: Ref, size: f64, matrix: Ref) -> Ref;
     fn CTFontCopyPostScriptName(font: Ref) -> Ref;
+    fn CTFontCreateCopyWithAttributes(font: Ref, size: f64, matrix: Ref, attributes: Ref) -> Ref;
     fn CTFontGetUnitsPerEm(font: Ref) -> u32;
     fn CTFontCreatePathForGlyph(font: Ref, glyph: u16, matrix: Ref) -> Ref;
     fn CTLineCreateWithAttributedString(text: Ref) -> Ref;
+    fn CTLineDraw(line: Ref, to: Ref);
     fn CTLineGetGlyphRuns(line: Ref) -> Ref;
     fn CTLineGetTypographicBounds(line: Ref, up: *mut f64, down: *mut f64, lead: *mut f64) -> f64;
     fn CTRunGetGlyphCount(run: Ref) -> isize;
@@ -54,6 +59,16 @@ unsafe extern "C" {
 #[link(name = "CoreGraphics", kind = "framework")]
 unsafe extern "C" {
     fn CGPathApply(path: Ref, to: *mut c_void, each: extern "C" fn(*mut c_void, *const Element));
+    static kCGColorSpaceSRGB: Ref;
+    fn CGColorSpaceCreateWithName(name: Ref) -> Ref;
+    fn CGBitmapContextCreate(data: *mut c_void, w: usize, h: usize, bits: usize, stride: usize, space: Ref, info: u32) -> Ref;
+    fn CGContextSetRGBFillColor(c: Ref, r: f64, g: f64, b: f64, a: f64);
+    fn CGContextFillRect(c: Ref, rect: [f64; 4]);
+    fn CGContextSetTextPosition(c: Ref, x: f64, y: f64);
+    fn CGContextSetShouldSmoothFonts(c: Ref, smooth: bool);
+    fn CGContextSetShouldSubpixelPositionFonts(c: Ref, yes: bool);
+    fn CGContextSetShouldSubpixelQuantizeFonts(c: Ref, yes: bool);
+    fn CGContextFlush(c: Ref);
 }
 #[repr(C)]
 struct Element {
@@ -434,7 +449,8 @@ fn as_core_text_has_it() {
             if !format!("{script_name}/{font_name}").contains(&only) { continue; }
             let Some(file) = files.iter().find(|f| f.rsplit('/').next().unwrap().starts_with(font_name)) else { println!("{script_name:<5} {font_name:<34} not here"); continue };
             let list = list.get_or_insert_with(|| {
-                if languages.is_empty() { return made(script).into_iter().map(|w| (w, "en")).collect(); }
+                if let Ok(words) = std::env::var("WORDS") { return words.split('+').map(|w| (w.split(',').filter_map(|c| char::from_u32(u32::from_str_radix(c, 16).ok()?)).collect(), languages.first().copied().unwrap_or("en"))).collect(); }
+                if languages.is_empty() || std::env::var_os("MADE").is_some() { return made(script).into_iter().map(|w| (w, "en")).collect(); }
                 let mut seen = BTreeSet::new();
                 languages.iter().flat_map(|l| words(l, script).into_iter().map(move |w| (w, *l))).filter(|w| seen.insert(w.0.clone())).collect()
             });
@@ -487,4 +503,95 @@ fn as_core_text_has_it() {
             println!("{script_name:<5} {font_name:<34} {n:>6} {:>5.1}% {:>6.1}% {other:>7} {shapes:>9} {:>8.1}%", 100.0 * same as f64 / n.max(1) as f64, 100.0 * wide as f64 / n.max(1) as f64, 100.0 * (shapes - bad) as f64 / shapes.max(1) as f64);
         }
     }
+}
+
+/// What is drawn for the eye: a script, a language, a font, and a text.
+const SHEET: &[(&str, &str, &str, &str)] = &[
+    ("Latn", "en", "SFNS.ttf", "Affinity of office files, AVATAR To"),
+    ("Latn", "vi", "Times New Roman.ttf", "Tiếng Việt đẹp, Ünïcödé fi"),
+    ("Arab", "ar", "GeezaPro.ttc", "السلام عليكم ورحمة الله"),
+    ("Arab", "ur", "NotoNastaliq.ttc", "اردو زبان کی تحریر"),
+    ("Hebr", "he", "ArialHB.ttc", "שָׁלוֹם עֲלֵיכֶם"),
+    ("Deva", "hi", "Kohinoor.ttc", "क्षत्रिय हिन्दी र्कि श्री"),
+    ("Beng", "bn", "KohinoorBangla.ttc", "বাংলা ভাষা র্ক্ষো"),
+    ("Taml", "ta", "Tamil MN.ttc", "தமிழ் மொழி கொளகௌ"),
+    ("Telu", "te", "KohinoorTelugu.ttc", "తెలుగు క్ష్మీ స్ట్రే"),
+    ("Thai", "th", "Thonburi.ttc", "ภาษาไทย น้ำ ปู่ ที่นี่"),
+    ("Laoo", "lo", "Lao Sangam MN.ttf", "ພາສາລາວ ນ້ຳ"),
+    ("Khmr", "km", "Khmer Sangam MN.ttf", "ភាសាខ្មែរ ស្ត្រី"),
+    ("Mymr", "my", "NotoSansMyanmar.ttc", "မြန်မာဘာသာ က္ကျွှော်"),
+    ("Tibt", "bo", "Kailasa.ttc", "བོད་སྐད་རྒྱུ"),
+    ("Hani", "zh", "Hiragino Sans GB.ttc", "中文字体，日本語"),
+    ("Hang", "ko", "AppleSDGothicNeo.ttc", "한국어 글꼴 각"),
+    ("Zyyy", "en", "Apple Color Emoji.ttc", "😀👩‍👩‍👧‍👦🇫🇷👍🏽❤️🧑‍🚀"),
+];
+
+/// The same words drawn by `libgfx` and by Core Text, in rows one under the other. `SHEET` names a file to write them to.
+#[test]
+#[ignore = "it needs the fonts of a Mac, and a graphics device"]
+fn words_look_as_core_text_draws_them() {
+    use libgfx::{color::Color, glyphs, paint::Rgba, surface::{Format, Surface}};
+    const W: usize = 760;
+    const H: usize = 64;
+    let files = files();
+    let (mut sheet, mut far) = (Vec::new(), Vec::new());
+    for &(script, language, file, words) in SHEET {
+        let Some(path) = files.iter().find(|f| f.ends_with(&format!("/{file}"))) else { println!("{file} is not here"); continue };
+        let data: std::sync::Arc<[u8]> = std::fs::read(path).unwrap().into();
+        let theirs = core_fonts(path);
+        let Some((face, font)) = (0..Face::count(&data)).filter_map(|i| Face::parse(data.clone(), i).ok()).find_map(|f| name(&f, 6).and_then(|n| theirs.get(&n)).map(|t| (f, t))) else { println!("no face of {file}"); continue };
+        let size = 30.0f64;
+        let script = Script::named(script.as_bytes().try_into().unwrap()).unwrap();
+        // A font that is varied by the size of its text is so for the size that is asked for.
+        let face = if face.axes().iter().any(|a| a.tag == *b"opsz") { face.varied(&[(*b"opsz", size as f32)]) } else { face };
+        let plan = Plan::new(&face, script, libshape::language(language), script.is_right_to_left(), &[]);
+        let (ours, _) = our_line(&plan, words, f64::from(face.tracking(size as f32)));
+        let by = size / font.em;
+        let places: Vec<glyphs::Glyph> = ours.iter().map(|&(id, x, y)| glyphs::Glyph { id: id.into(), x: (10.0 + x * by) as f32, y: (44.0 - y * by) as f32 }).collect();
+        let mut s = Surface::new(W, H, Format::BGRX).unwrap();
+        s.clear(Color::rgb(255, 255, 255));
+        glyphs::draw_glyphs(&mut s, &face, size as f32, &places, Rgba::new(0, 0, 0, 255));
+        assert_eq!(s.error(), None);
+        let mut mine = vec![0u8; W * H * 4];
+        s.read(&mut mine, W * 4).unwrap();
+
+        let mut drawn = vec![0u8; W * H * 4];
+        // SAFETY: functions of Core Graphics and Core Text with objects of their kinds, and a buffer that outlives the context.
+        unsafe {
+            let space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+            let c = CGBitmapContextCreate(drawn.as_mut_ptr().cast(), W, H, 8, W * 4, space, 2 | 2 << 12);
+            CGContextSetRGBFillColor(c, 1.0, 1.0, 1.0, 1.0);
+            CGContextFillRect(c, [0.0, 0.0, W as f64, H as f64]);
+            CGContextSetRGBFillColor(c, 0.0, 0.0, 0.0, 1.0);
+            CGContextSetShouldSmoothFonts(c, false);
+            CGContextSetShouldSubpixelPositionFonts(c, true);
+            CGContextSetShouldSubpixelQuantizeFonts(c, false);
+            let auto = CTFontDescriptorCreateWithAttributes(dictionary(&[(kCTFontOpticalSizeAttribute, string("auto"))]));
+            let small = CTFontCreateCopyWithAttributes(font.font, size, std::ptr::null(), auto);
+            let (t, l) = (string(words), string(language));
+            let attributes = dictionary(&[(kCTFontAttributeName, small), (kCTLanguageAttributeName, l)]);
+            let line_text = CFAttributedStringCreate(std::ptr::null(), t, attributes);
+            let line = CTLineCreateWithAttributedString(line_text);
+            CGContextSetTextPosition(c, 10.0, (H - 44) as f64);
+            CTLineDraw(line, c);
+            CGContextFlush(c);
+            for it in [line, line_text, attributes, t, l, small, c, space] { release(it); }
+        }
+        let (mut off, mut ink) = (0.0, 0.0);
+        for (a, b) in mine.chunks_exact(4).zip(drawn.chunks_exact(4)) {
+            for k in 0..3 {
+                off += (f64::from(a[k]) - f64::from(b[k])).abs();
+                ink += 255.0 - f64::from(b[k]);
+            }
+        }
+        println!("{file}: the difference is {:.1}% of the ink", 100.0 * off / ink);
+        if off / ink > 0.12 { far.push(file); }
+        sheet.extend(mine);
+        sheet.extend(drawn);
+    }
+    if let Some(to) = std::env::var_os("SHEET") {
+        let rgb: Vec<u8> = sheet.chunks_exact(4).flat_map(|p| [p[2], p[1], p[0]]).collect();
+        std::fs::write(to, libimg::bmp::encode_bmp_24(W as u32, (sheet.len() / 4 / W) as u32, &rgb)).unwrap();
+    }
+    assert!(far.is_empty(), "too far from Core Text: {far:?}");
 }
