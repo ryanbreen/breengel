@@ -160,8 +160,12 @@ fn make(fb: &mut Surface, font: &dyn Outlines, id: u32, turn: [f32; 4], pixels: 
             Some(p) => (p.width().max(p.height()) as f64).clamp(64.0, ENLARGED) / longest as f64,
             None => {
                 let matrix = to(at[0] as f64, at[1] as f64, 1.0);
-                if price(&costs, &matrix, seen) <= AGAIN && fb.has_room(seen.x1, seen.y1) {
-                    return fb.complete(rect(&seen), style, |layer| put(layer, matrix, seen)).map(|()| Made::Done);
+                if price(&costs, &matrix, seen) <= AGAIN && fb.has_room(seen.x1 - seen.x0, seen.y1 - seen.y0) {
+                    match fb.complete(rect(&seen), style, |layer| put(layer, matrix, seen)) {
+                        // It may be the groups around it that have the room, which says nothing of the glyph.
+                        Err(Error::GlyphTooExpensive) => {}
+                        done => return done.map(|()| Made::Done),
+                    }
                 }
                 ENLARGED / longest as f64
             }

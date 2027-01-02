@@ -64,6 +64,29 @@ pub const fn box_steps([from_w, from_h, w, h]: [u32; 4]) -> u64 {
 pub fn overlap(a: [u32; 4], b: [u32; 4]) -> bool {
     a[0] < b[2] && b[0] < a[2] && a[1] < b[3] && b[1] < a[3]
 }
+/// The parameters of an instance for a target that begins at `origin` in the places that they have: the places of its
+/// shape, or of the pixels whose texels they say, move with it.
+pub fn moved(pipe: u32, mut a: [u32; 16], [x, y]: [i32; 2]) -> [u32; 16] {
+    let places = match pipe {
+        // From a pixel to its texel.
+        p::COPY => {
+            (a[0], a[1]) = ((a[0] as i32).saturating_add(x) as u32, (a[1] as i32).saturating_add(y) as u32);
+            0
+        }
+        p::SOLID | p::SOLID_OVER => 0,
+        p::GRADIENT_V => {
+            a[0] = (a[0] as i32).saturating_sub(y) as u32;
+            0
+        }
+        p::LINE => 2,
+        p::TRIANGLE => 3,
+        _ => 1,
+    };
+    for at in a[..2 * places].chunks_exact_mut(2) {
+        (at[0], at[1]) = ((at[0] as i32).saturating_sub(x) as u32, (at[1] as i32).saturating_sub(y) as u32);
+    }
+    a
+}
 /// Refuse unused operands and domains before device work. Signed sizes are permitted
 /// for shapes: nonpositive sizes have the contract's empty-set meaning.
 pub fn valid(pipe: u32, a: &[u32; 16], tex: Option<SourceInfo>) -> bool {

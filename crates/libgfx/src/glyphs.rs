@@ -454,7 +454,7 @@ fn filled(fb: &mut Surface, path: &Path, rule: Rule, fill: Fill<'_>, style: Styl
     }
     if !gpu::PAINTS { return Err(Error::Device(-abi::errno::ENODEV)); }
     if style.opacity == 0 { return Ok(()); }
-    if !fb.has_room(seen.x1, seen.y1) {
+    if !fb.has_room(seen.x1 - seen.x0, seen.y1 - seen.y0) {
         // No room for the paint and a mask: one color has to do.
         let color = match fill {
             Fill::Color(color) => color,

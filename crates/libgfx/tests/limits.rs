@@ -117,6 +117,137 @@ fn groups_end_at_a_depth_and_at_some_memory() {
 }
 
 #[test]
+fn a_small_group_costs_its_own_size_anywhere() {
+    let _alone = ALONE.lock();
+    const W: usize = 5120;
+    const H: usize = 2880;
+    fn nest(s: &mut Surface, at: [i32; 2], left: u32, most: &mut u64) {
+        *most = (*most).max(gpu::counters().resource_bytes);
+        let [x, y] = at;
+        if left > 0 { return s.group(Rect { x, y, w: 4, h: 4 }, Style::opacity(230), &[], |s| nest(s, at, left - 1, most)); }
+        paint::fill(s, Area::new(x as f32 - 9.0, y as f32 + 1.0, 50.0, 2.0), Corners::SQUARE, INK, Style::PLAIN);
+    }
+    let mut s = Surface::new(W, H, Format::BGRX).unwrap();
+    for [x, y] in [[5000, 2800], [0, 0], [2561, 1407], [5116, 2876], [70, 2875]] {
+        let (before, mut most) = (gpu::counters().resource_bytes, 0);
+        s.batch(|s| { s.clear(Color::rgb(240, 240, 230)); nest(s, [x, y], 8, &mut most); });
+        assert!(most - before < 1 << 20, "{} KiB at {x}, {y}", (most - before) >> 10);
+        let mut bytes = vec![0; 4 * W * H];
+        s.wait().and_then(|()| s.read(&mut bytes, 4 * W)).unwrap();
+        let part = (230.0f32 / 255.0).powi(8);
+        for (i, p) in bytes.chunks(4).enumerate() {
+            let (px, py) = ((i % W) as i32, (i / W) as i32);
+            let paper = [230.0, 240.0, 240.0];
+            let inside = (x..x + 4).contains(&px) && (y + 1..y + 3).contains(&py);
+            for c in 0..3 {
+                let want = if inside { paper[c] + (f32::from([INK.b, INK.g, INK.r][c]) - paper[c]) * part } else { paper[c] };
+                assert!((f32::from(p[c]) - want).abs() <= if inside { 5.0 } else { 0.0 }, "{p:?} and not {want} at {px}, {py}");
+            }
+        }
+    }
+}
+
+/// Something of each kind that there is to draw, in the 200 x 160 pixels from (x, y) on.
+fn some_of_all(s: &mut Surface, x: i32, y: i32, picture: &Texture) {
+    use libgfx::{bitmap_font, blit, font, shapes, smooth};
+    let color = Color::rgb(20, 120, 60);
+    shapes::fill_rect(s, x + 3, y + 2, 20, 11, color);
+    shapes::draw_line(s, x + 30, y + 2, x + 61, y + 19, color);
+    shapes::draw_line(s, x + 61, y + 2, x + 40, y + 19, color);
+    shapes::fill_circle(s, x + 80, y + 12, 9, color);
+    shapes::draw_circle(s, x + 100, y + 12, 9, color);
+    shapes::rounded_rect(s, x + 120, y + 2, 30, 18, 6, color);
+    shapes::gradient_v(s, x + 155, y + 2, 20, 18, color, Color::rgb(250, 200, 0));
+    shapes::shade(s, x + 180, y + 2, 15, 18, color, 128);
+    smooth::disc(s, x + 3, y + 22, 15, color);
+    smooth::rounded_rect(s, x + 20, y + 22, 25, 15, 5, color);
+    smooth::cross(s, x + 50, y + 22, 15, 2, color);
+    font::draw_text(s, b"Ag", (x + 70) as usize, (y + 22) as usize, color, 2);
+    bitmap_font::draw_text(s, b"Ag", (x + 100) as usize, (y + 22) as usize, color);
+    blit::blit(s, picture, x + 125, y + 22);
+    blit::blit_over(s, picture, x + 145, y + 22);
+    blit::blit_scaled(s, picture, x + 3, y + 45, 2);
+    blit::blit_stretched(s, picture, Rect::new(x + 40, y + 45, 23, 31), Rect::new(1, 2, 12, 11));
+    let (fx, fy) = (x as f32, y as f32);
+    paint::picture(s, picture, Area::new(fx + 70.3, fy + 45.6, 29.0, 27.5), Style::opacity(200));
+    paint::picture(s, picture, Area::new(fx + 105.0, fy + 45.0, 3.0, 3.0), Style::PLAIN);
+    let stops = [Stop { at: 0.0, color: Rgba::new(250, 0, 40, 255) }, Stop { at: 0.4, color: Rgba::new(0, 90, 250, 90) }];
+    for (i, fill) in [Fill::Linear { from: [fx + 110.0, fy + 45.0], to: [fx + 125.0, fy + 60.0], stops: &stops, repeat: true },
+        Fill::Radial { center: [fx + 150.0, fy + 60.0], radii: [20.0, 9.0], stops: &stops, repeat: true },
+        Fill::Conic { center: [fx + 175.0, fy + 55.0], start: 0.2, stops: &stops, repeat: false }].into_iter().enumerate() {
+        paint::fill_with(s, Area::new(fx + 112.5 + 25.0 * i as f32, fy + 45.25, 22.0, 28.0), Corners::round(7.0), fill, Style::blend(blend::MULTIPLY));
+    }
+    paint::shadow(s, Area::new(fx + 15.0, fy + 95.0, 20.0, 14.0), Corners::round(4.0), 3.0, INK, None);
+    let card = Area::new(fx + 50.0, fy + 85.0, 30.0, 30.0);
+    paint::inner_shadow(s, card, Corners::round(5.0), (Area::new(fx + 53.0, fy + 88.0, 24.0, 24.0), Corners::round(3.0)), 2.0, INK);
+    s.push_matrix(&Matrix::translate(f64::from(x) + 100.0, f64::from(y) + 85.0).with(&Matrix::rotate(0.05)));
+    s.push_round_clip(Area::new(0.0, 0.0, 30.0, 25.0), Corners::round(8.0));
+    shapes::fill_rect(s, x + 90, y + 85, 40, 20, color);
+    paint::fill(s, Area::new(5.0, 5.0, 40.0, 30.0), Corners::SQUARE, INK, Style::opacity(99));
+    s.pop_clip();
+    s.pop_matrix();
+    let star = [[15.0, 0.0], [24.0, 29.0], [0.0, 11.0], [30.0, 11.0], [6.0, 29.0]].map(|[a, b]: [f32; 2]| [a + fx + 140.0, b + fy + 85.0]);
+    fill_path(s, &Path::polygon(&star), Rule::EvenOdd, fill_of(&stops, fx), Style::opacity(180)).unwrap();
+    fill_path(s, &Path::polygon(&star.map(|[a, b]| [a + 28.0, b])), Rule::NonZero, INK.into(), Style::PLAIN).unwrap();
+    s.group(Rect::new(x + 10, y + 125, 40, 30), Style::opacity(150), &[Filter::Shadow { x: 2.0, y: 3.0, sigma: 2.0, color: INK }], |s| shapes::fill_circle(s, x + 30, y + 138, 9, color));
+    s.group(Rect::new(x + 60, y + 125, 60, 30), Style::PLAIN, &[Filter::Blur(5.0)], |s| shapes::fill_rect(s, x + 75, y + 135, 25, 9, color));
+    s.blur_behind(Area::new(fx + 130.0, fy + 100.0, 50.0, 40.0), Corners::round(9.0), 2.5);
+}
+fn fill_of<'a>(stops: &'a [Stop], x: f32) -> Fill<'a> {
+    Fill::Linear { from: [x + 140.0, 0.0], to: [x + 170.0, 0.0], stops, repeat: false }
+}
+
+#[test]
+fn what_is_in_a_group_does_not_depend_on_where_its_layer_begins() {
+    let _alone = ALONE.lock();
+    const W: usize = 900;
+    const H: usize = 700;
+    let pixels: Vec<u8> = (0..16 * 16u32).flat_map(|i| [(i * 7) as u8, (i % 16 * 9) as u8, (i / 16 * 14) as u8, 255]).collect();
+    let picture = Texture::from_pixels(16, 16, &pixels, 64, libgfx::blit::Layout::Bgra).unwrap();
+    let (x, y) = (611, 503);
+    let of = |bounds: Rect, style: Style| drawn(W, H, |s| {
+        paint::fill(s, Area::new(0.0, 0.0, 900.0, 700.0), Corners::SQUARE, Rgba::new(210, 220, 255, 255), Style::PLAIN);
+        s.group(bounds, style, &[], |s| some_of_all(s, x, y, &picture));
+    });
+    for style in [Style::opacity(254), Style { opacity: 130, blend: blend::DARKEN }] {
+        // One layer begins at the corner of the surface, and the others where the group does.
+        let want = of(Rect::new(0, 0, W as i32, H as i32), style);
+        assert!(want.iter().filter(|p| **p != [210, 220, 255, 255]).count() > 8_000);
+        for bounds in [Rect::new(x, y, 200, 160), Rect::new(x - 37, y - 5, 260, 190), Rect::new(3, 400, 890, 290)] {
+            let got = of(bounds, style);
+            let far = want.iter().zip(&got).enumerate().filter(|(_, (a, b))| a.iter().zip(*b).any(|(a, b)| a.abs_diff(*b) > 1)).map(|(i, (a, b))| (i % W, i / W, *a, *b)).collect::<Vec<_>>();
+            assert!(far.is_empty(), "{} pixels differ, as {:?} from {x}, {y} on, with {bounds:?}", far.len(), &far[..far.len().min(8)]);
+        }
+    }
+}
+
+#[test]
+fn without_room_a_group_is_as_near_to_right_as_it_can_be() {
+    let _alone = ALONE.lock();
+    let (ink, paper) = ([200, 30, 60, 255], [240, 240, 230, 255]);
+    let all = Rect { x: 0, y: 0, w: 64, h: 64 };
+    fn deep(s: &mut Surface, left: u32, draw: &dyn Fn(&mut Surface)) {
+        if left == 0 { return draw(s); }
+        s.group(Rect { x: 0, y: 0, w: 64, h: 64 }, Style::blend(blend::DARKEN), &[], |s| deep(s, left - 1, draw));
+    }
+    fn faded(s: &mut Surface, by: &[u8]) {
+        let Some(&first) = by.first() else { return paint::fill(s, Area::new(8.0, 8.0, 16.0, 16.0), Corners::SQUARE, INK, Style::PLAIN) };
+        s.group(Rect { x: 0, y: 0, w: 64, h: 64 }, Style::opacity(first), &[], |s| faded(s, &by[1..]));
+    }
+    for (by, seen) in [(&[128][..], true), (&[127], false), (&[200, 200], true), (&[200, 200, 200], false), (&[250; 30], true), (&[250; 40], false), (&[10, 255], false)] {
+        let got = drawn(64, 64, |s| deep(s, 64, &|s| {
+            faded(s, by);
+            // What comes after is as it was.
+            paint::fill(s, Area::new(40.0, 40.0, 9.0, 9.0), Corners::SQUARE, INK, Style::PLAIN);
+        }));
+        assert_eq!((got[16 * 64 + 16], got[44 * 64 + 44], got[2]), (if seen { ink } else { paper }, ink, paper), "{by:?}");
+    }
+    // A filter is left out, and what it would have changed is there.
+    let got = drawn(64, 64, |s| deep(s, 64, &|s| s.group(all, Style::PLAIN, &[Filter::Blur(3.0)], |s| faded(s, &[]))));
+    assert_eq!((got[8 * 64 + 8], got[7 * 64 + 8]), (ink, paper));
+}
+
+#[test]
 fn a_mask_that_has_no_room_does_not_paint() {
     let _alone = ALONE.lock();
     let (seen, paper) = ([0, 90, 200, 255], [240, 240, 230, 255]);

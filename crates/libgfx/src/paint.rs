@@ -241,6 +241,11 @@ impl Made {
             *to = (v.clamp(-16_777_216.0, 16_777_216.0) as f32).to_bits();
         }
     }
+    /// The texels that may be read: `held` of a surface.
+    fn texels(&mut self, from: &Surface, held: Box64) {
+        let [x, y] = from.origin();
+        self.block[b::FROM..b::TAPS].copy_from_slice(&[held.x0 - x, held.y0 - y, held.x1 - x, held.y1 - y].map(|v| v as u32));
+    }
     fn stops(&mut self, stops: &[Stop], repeat: bool) -> Option<[f64; 2]> {
         let stops = &stops[..stops.len().min(abi_paint::STOPS)];
         let (first, last) = (stops.first()?, stops.last()?);
@@ -490,9 +495,9 @@ fn pictured(fb: &mut Surface, shape: Shape, has: Has, from: Area, to: Area, smoo
         let onto = if edges { Area::new(to.x - left * tx, to.y - top * ty, wide.w * tx, wide.h * ty) } else { to };
         let size = |v: f32| (ceil(f64::from(v) / by) as usize).clamp(1, crate::surface::MAX_DIMENSION);
         let (w, h) = (size(wide.w), size(wide.h));
-        match fb.layer(w as i64, h as i64) {
+        let held = Box64 { x0: 0, y0: 0, x1: w as i64, y1: h as i64 };
+        match fb.layer(held) {
             Ok(Some(mut small)) => {
-                let held = Box64 { x0: 0, y0: 0, x1: w as i64, y1: h as i64 };
                 small.start(Matrix::IDENTITY, held);
                 small.wipe(held);
                 let all = Area::new(0.0, 0.0, w as f32, h as f32);
@@ -549,9 +554,12 @@ enum Place { Layer(Surface, Box64), Nowhere, Crowded }
 
 impl Surface {
     /// Draw what `draw` draws as one picture, in this surface's own coordinates, and put that down by `style`. Only
-    /// what lies in `bounds`, which are pixels, and in the clip is kept. Clips and the matrix hold inside too. Groups that
-    /// are deeper in each other, or larger together, than `surface::GROUP_DEPTH` and `GROUP_PIXELS` let them be are drawn
-    /// without `style` and `filters`.
+    /// what lies in `bounds`, which are pixels, and in the clip is kept, and only that takes memory. Clips and the matrix hold inside too.
+    ///
+    /// Groups that are deeper in each other, or larger together, than `surface::GROUP_DEPTH` and `GROUP_PIXELS` let them be have
+    /// no picture of their own. What is in one is then drawn as it is, without mode and filters, where at least half of it would be seen
+    /// through its opacity and those of such groups around it, and is left out where less would be: of the two this is nearer to
+    /// what each pixel should have. One that only takes away is left out.
     pub fn group<R>(&mut self, bounds: Rect, style: Style, filters: &[Filter], draw: impl FnOnce(&mut Surface) -> R) -> R {
         if style == Style::PLAIN && filters.is_empty() {
             // Drawn together or one by one, it is the same.
@@ -569,19 +577,21 @@ impl Surface {
             self.fail(e);
             Place::Crowded
         });
-        let clip = match place {
+        let through = match place {
             Place::Layer(mut layer, held) => {
                 let result = draw(&mut layer);
                 self.put_down(layer, held, style, filters);
                 return result;
             }
-            // What only takes away, and what is not to be seen, is not drawn at all.
-            Place::Nowhere => Rect::new(0, 0, 0, 0),
-            Place::Crowded if style.blend >= blend::KEEP => Rect::new(0, 0, 0, 0),
-            Place::Crowded => bounds,
+            Place::Nowhere => 0.0,
+            // What only takes away would paint.
+            Place::Crowded if style.blend >= blend::KEEP => 0.0,
+            Place::Crowded => self.through() * f32::from(style.opacity) / 255.0,
         };
-        self.push_clip(clip);
+        self.push_clip(if through >= 0.5 { bounds } else { Rect::new(0, 0, 0, 0) });
+        let before = self.seen_through(through);
         let result = draw(self);
+        self.seen_through(before);
         self.pop_clip();
         result
     }
@@ -609,13 +619,13 @@ impl Surface {
         }).fold(0.0f32, |a, b| a + b.max(0.0)).min(4096.0);
         let reach = ceil(reach.into()) as i64;
         let seen = self.clip_box();
-        let all = Box64::of(0, 0, self.width() as i32, self.height() as i32);
+        let all = Box64::wide(0, 0, self.width() as i64, self.height() as i64);
         let wide = Box64 { x0: seen.x0 - reach, y0: seen.y0 - reach, x1: seen.x1 + reach, y1: seen.y1 + reach };
         // What is drawn beyond the clip may come into it by a filter. What is beyond the surface is not known.
         let inside = Box64::of(bounds.x, bounds.y, bounds.w, bounds.h).intersect(&wide).intersect(&all);
         let held = Box64 { x0: inside.x0 - reach, y0: inside.y0 - reach, x1: inside.x1 + reach, y1: inside.y1 + reach }.intersect(&all);
         if seen.is_empty() || inside.is_empty() || style.opacity == 0 || style.blend >= blend::COUNT { return Ok(Place::Nowhere); }
-        let Some(mut layer) = self.layer(held.x1, held.y1)? else { return Ok(Place::Crowded) };
+        let Some(mut layer) = self.layer(held)? else { return Ok(Place::Crowded) };
         layer.start(self.matrix(), held);
         layer.wipe(held);
         layer.push_clip(Rect { x: inside.x0 as i32, y: inside.y0 as i32, w: (inside.x1 - inside.x0) as i32, h: (inside.y1 - inside.y0) as i32 });
@@ -629,7 +639,7 @@ impl Surface {
             layer = match *filter {
                 Filter::Blur(sigma) => { self.blurred(&mut layer, held, sigma, false); layer }
                 Filter::Shadow { x, y, sigma, color } => {
-                    let Ok(Some(mut below)) = self.layer(held.x1, held.y1) else { continue };
+                    let Ok(Some(mut below)) = self.layer(held) else { continue };
                     below.start(Matrix::IDENTITY, held);
                     below.wipe(held);
                     below.put(&layer, held, [x, y], Style::PLAIN, Some(color));
@@ -654,7 +664,7 @@ impl Surface {
         let reach = ceil(f64::from(REACH * sigma.min(1024.0))) as i64;
         // In a group nothing is known beyond the group.
         let held = Box64 { x0: seen.x0 - reach, y0: seen.y0 - reach, x1: seen.x1 + reach, y1: seen.y1 + reach }.intersect(&self.held());
-        let mut layer = match self.layer(held.x1, held.y1) {
+        let mut layer = match self.layer(held) {
             Ok(Some(layer)) => layer,
             Ok(None) => return,
             Err(e) => return self.fail(e),
@@ -674,8 +684,9 @@ impl Surface {
         let area = Area::new(held.x0 as f32 + by[0], held.y0 as f32 + by[1], (held.x1 - held.x0) as f32, (held.y1 - held.y0) as f32);
         let shape = Shape { area, corners: Corners::SQUARE, hole: None };
         if let Some(mut made) = begin(self, &shape, style) {
-            made.matrix([1.0, 0.0, -f64::from(by[0]), 0.0, 1.0, -f64::from(by[1])]);
-            made.block[b::FROM..b::TAPS].copy_from_slice(&[held.x0, held.y0, held.x1, held.y1].map(|v| v as u32));
+            let [x, y] = layer.origin();
+            made.matrix([1.0, 0.0, -f64::from(by[0]) - x as f64, 0.0, 1.0, -f64::from(by[1]) - y as f64]);
+            made.texels(layer, held);
             made.block[b::TAPS] = 1;
             // On whole pixels one texel is enough.
             let whole = by.iter().all(|&v| f64::from(v) == floor(f64::from(v)));
@@ -702,7 +713,7 @@ impl Surface {
         let narrow = sigma / by as f64;
         let weights = gaussian(sqrt((narrow * narrow - if by > 1 { 0.25 } else { 0.0 }).max(0.01)));
         // Where groups have no more room it stays as it is.
-        let mut small_layer = || self.layer(w, h).unwrap_or_else(|e| { self.fail(e); None });
+        let mut small_layer = || self.layer(small).unwrap_or_else(|e| { self.fail(e); None });
         let Some(mut one) = small_layer() else { return self.unblurred(layer, held, here) };
         one.start(Matrix::IDENTITY, small);
         if by == 1 {
@@ -735,15 +746,16 @@ impl Surface {
     }
 }
 
-/// As `pictured`, smoothly and without a second step, reading no texel outside `inside`.
-fn pictured_from(fb: &mut Surface, shape: Shape, source: &dyn Source, from: Area, to: Area, inside: Box64) {
+/// As `pictured` of a surface, smoothly and without a second step, reading nothing of it outside `inside`.
+fn pictured_from(fb: &mut Surface, shape: Shape, source: &Surface, from: Area, to: Area, inside: Box64) {
     let Some(mut made) = begin(fb, &shape, Style::PLAIN) else { return };
     let (sx, sy) = (f64::from(from.w) / f64::from(to.w), f64::from(from.h) / f64::from(to.h));
-    made.matrix([sx, 0.0, f64::from(from.x) - f64::from(to.x) * sx, 0.0, sy, f64::from(from.y) - f64::from(to.y) * sy]);
-    made.block[b::FROM..b::TAPS].copy_from_slice(&[inside.x0, inside.y0, inside.x1, inside.y1].map(|v| v as u32));
+    let [x, y] = source.origin().map(|v| v as f64);
+    made.matrix([sx, 0.0, f64::from(from.x) - x - f64::from(to.x) * sx, 0.0, sy, f64::from(from.y) - y - f64::from(to.y) * sy]);
+    made.texels(source, inside);
     made.block[b::TAPS] = (ceil(sx / 2.0) as u32).clamp(1, abi_paint::TAPS);
     let solid = if source.format().premultiplied { 0 } else { f::SOLID };
-    made.send(fb, s::PICTURE, solid, source.resource());
+    made.send(fb, s::PICTURE, solid, source.handle());
 }
 
 /// The weights of a Gaussian in 65,536ths: of the middle, and of each step away from it.
@@ -756,14 +768,15 @@ fn gaussian(sigma: f64) -> Vec<u32> {
     weights
 }
 
-/// Blur `there` of a source across, or down, into `here` of a surface, which is as large.
-fn convolve(from: &dyn Source, there: Box64, to: &mut Surface, here: Box64, weights: &[u32], flags: u32) {
+/// Blur `there` of a surface across, or down, into `here` of another, which is as large.
+fn convolve(from: &Surface, there: Box64, to: &mut Surface, here: Box64, weights: &[u32], flags: u32) {
     let area = Area::new(here.x0 as f32, here.y0 as f32, (here.x1 - here.x0) as f32, (here.y1 - here.y0) as f32);
     to.wipe(here);
     let Some(mut made) = begin(to, &Shape { area, corners: Corners::SQUARE, hole: None }, Style::PLAIN) else { return };
-    made.matrix([1.0, 0.0, (there.x0 - here.x0) as f64, 0.0, 1.0, (there.y0 - here.y0) as f64]);
-    made.block[b::FROM..b::TAPS].copy_from_slice(&[there.x0, there.y0, there.x1, there.y1].map(|v| v as u32));
+    let [x, y] = from.origin();
+    made.matrix([1.0, 0.0, (there.x0 - here.x0 - x) as f64, 0.0, 1.0, (there.y0 - here.y0 - y) as f64]);
+    made.texels(from, there);
     made.block[b::COUNT] = weights.len() as u32;
     made.block.extend_from_slice(weights);
-    made.send(to, s::BLUR, flags, from.resource());
+    made.send(to, s::BLUR, flags, from.handle());
 }

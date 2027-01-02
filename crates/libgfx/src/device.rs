@@ -194,12 +194,14 @@ fn run<R>(requirements: Option<u32>, order: Order,
 }
 
 /// Keep one draw into `target`, under the scissor `clip`, for the batch open on it.
-pub(crate) fn keep(target: u64, width: u32, height: u32, clip: [i32; 4], rounds: &[[u32; bgl::paint::block::SHAPE]],
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn keep(target: u64, width: u32, height: u32, origin: [i32; 2], clip: [i32; 4], rounds: &[[u32; bgl::paint::block::SHAPE]],
     draw: impl FnOnce(&mut Context),
 ) -> Result<(), i64> {
     run(None, Order::With(target), |device, kept| {
         let context = &mut device.context;
         context.begin(target, width, height);
+        context.set_origin(origin);
         let start = context.commands().len();
         // The whole target's scissor too, so that each kept draw sets its own clip.
         context.set_clip(clip);

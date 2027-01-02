@@ -195,8 +195,7 @@ fn layers() -> Held<'static, Layers> {
 const SPARE: usize = 12;
 const SPARE_PIXELS: usize = 80 << 20;
 /// Groups may be as deep as this in each other, and the layers of those that are open at the same time have so many pixels of
-/// four bytes together, or three times those of the surface where that is more. A group beyond either has no layer of its own: what
-/// is in it is drawn where the group would be put down, without the group's opacity, blend mode, and filters.
+/// four bytes together, or three times those of the surface where that is more. `Surface::group` says what becomes of one beyond either.
 pub const GROUP_DEPTH: u32 = 64;
 pub const GROUP_PIXELS: usize = 96 << 20;
 /// The sides of a layer are in steps, so that it serves more than one group.
@@ -266,6 +265,10 @@ pub struct Surface {
     target: u64,
     width: usize,
     height: usize,
+    /// The place of the target's first pixel, and the sides of the whole surface. Of a layer they are those of the surface that
+    /// its groups are on, in whose places everything is drawn, and the target has only what is seen of the group.
+    origin: [i64; 2],
+    whole: [usize; 2],
     format: Format,
     clip: Box64,
     /// Each clip before the one that holds, and how many round ones there were.
@@ -280,6 +283,8 @@ pub struct Surface {
     /// How many groups this one is in, and the pixels that layers of groups in it may still have.
     depth: u32,
     room: usize,
+    /// What is left of the opacity of groups that are drawn without a layer, where this is drawn in them.
+    through: f32,
     dirty: Option<Box64>,
     owner: u64,
     owns_handle: bool,
@@ -343,7 +348,7 @@ impl Surface {
         let device_format = if format.is_bgr { abi::format::B8G8R8A8 } else { abi::format::R8G8B8A8 };
         let target = gpu::target_create(device_format, width as u32, height as u32).map_err(SurfaceError::Device)?;
         let whole = Box64 { x0: 0, y0: 0, x1: width as i64, y1: height as i64 };
-        Ok(Surface { target, width, height, format, clip: whole, clips: Vec::new(), rounds: Vec::new(), matrices: Vec::new(), matrix: Matrix::IDENTITY, group: false, held: whole, depth: 0, room: GROUP_PIXELS.max(3 * layer_pixels(width, height)), dirty: None, owner: device::pid(), owns_handle: true, error: None, render: None, ui_scale, batching: false })
+        Ok(Surface { target, width, height, origin: [0; 2], whole: [width, height], through: 1.0, format, clip: whole, clips: Vec::new(), rounds: Vec::new(), matrices: Vec::new(), matrix: Matrix::IDENTITY, group: false, held: whole, depth: 0, room: GROUP_PIXELS.max(3 * layer_pixels(width, height)), dirty: None, owner: device::pid(), owns_handle: true, error: None, render: None, ui_scale, batching: false })
     }
 
     /// A non-owning view of a target returned by window CREATE/RESIZE. The window
@@ -353,7 +358,7 @@ impl Surface {
         Self::validate_layout(width,height,width.checked_mul(4).ok_or(SurfaceError::SizeOverflow)?,Format::BGRX)?;
         if target==0 { return Err(SurfaceError::Device(-abi::errno::EINVAL)); }
         let whole = Box64 { x0: 0, y0: 0, x1: width as i64, y1: height as i64 };
-        Ok(Self { target,width,height,format:Format::BGRX, held: whole, depth: 0, room: GROUP_PIXELS.max(3 * layer_pixels(width, height)),
+        Ok(Self { target,width,height,origin:[0;2],whole:[width,height],through:1.0,format:Format::BGRX, held: whole, depth: 0, room: GROUP_PIXELS.max(3 * layer_pixels(width, height)),
             clip:whole,clips:Vec::new(),rounds:Vec::new(),matrices:Vec::new(),matrix:Matrix::IDENTITY,group:false,dirty:None,
             owner:device::pid(),owns_handle:false,error:None,render:None,ui_scale:Self::display_scale()?,batching:false })
 
@@ -368,12 +373,22 @@ impl Surface {
     /// UI coordinates use the scale of the display this target was created for.
     pub fn ui_scale(&self) -> u32 { self.ui_scale }
 
+    /// In a group it is the width of the surface that the group is on, and so is the height.
     pub fn width(&self) -> usize {
-        self.width
+        self.whole[0]
     }
 
     pub fn height(&self) -> usize {
-        self.height
+        self.whole[1]
+    }
+
+    /// The box that the target has of the surface.
+    fn own(&self) -> Box64 {
+        Box64::wide(self.origin[0], self.origin[1], self.width as i64, self.height as i64)
+    }
+    /// The place of the target's first pixel.
+    pub(crate) fn origin(&self) -> [i64; 2] {
+        self.origin
     }
 
     pub fn format(&self) -> Format {
@@ -459,10 +474,10 @@ impl Surface {
 
     // ---- groups: `paint` has them ------------------------------------------------------
 
-    /// A surface for a group with at least so many pixels each way, or `None` where groups have no more room. What is in it
-    /// beyond the part that `start` is told of is what an earlier one left.
-    pub(crate) fn layer(&mut self, width: i64, height: i64) -> Result<Option<Surface>, i64> {
-        let (width, height) = (width.max(1) as usize, height.max(1) as usize);
+    /// A surface for what a group has in `held`, or `None` where groups have no more room. It is as large as that, wherever that
+    /// is. What is in it beyond `held` is what an earlier one left.
+    pub(crate) fn layer(&mut self, held: Box64) -> Result<Option<Surface>, i64> {
+        let (width, height) = ((held.x1 - held.x0).max(1) as usize, (held.y1 - held.y0).max(1) as usize);
         if self.depth >= GROUP_DEPTH || width > MAX_DIMENSION || height > MAX_DIMENSION { return Ok(None); }
         let need = layer_pixels(width, height);
         if need > self.room { return Ok(None); }
@@ -483,6 +498,7 @@ impl Surface {
             })?,
         };
         layer.group = true;
+        (layer.origin, layer.whole, layer.through) = ([held.x0, held.y0], self.whole, 1.0);
         layer.ui_scale = self.ui_scale;
         // It sends its draws together where this one does.
         layer.batching = self.batching;
@@ -519,8 +535,9 @@ impl Surface {
     }
     /// Make `held` of a layer transparent.
     pub(crate) fn wipe(&mut self, held: Box64) {
-        let all = held.x0 == 0 && held.y0 == 0 && 2 * held.x1 as usize * held.y1 as usize >= self.width * self.height;
-        let clip = core::mem::replace(&mut self.clip, if all { Box64 { x0: 0, y0: 0, x1: self.width as i64, y1: self.height as i64 } } else { held });
+        let own = self.own();
+        let all = [held.x0, held.y0] == self.origin && Price::pixels(&held) * 2 >= Price::pixels(&own);
+        let clip = core::mem::replace(&mut self.clip, if all { own } else { held });
         self.submit(|c| if all { c.clear(0) } else { c.solid(0, &[held.corners()]) });
         self.clip = clip;
     }
@@ -578,6 +595,14 @@ impl Surface {
         self.clip.rect()
     }
 
+    /// Draw in a group without a layer, of which so much is to be seen. Gives what there was before.
+    pub(crate) fn seen_through(&mut self, through: f32) -> f32 {
+        core::mem::replace(&mut self.through, through)
+    }
+    pub(crate) fn through(&self) -> f32 {
+        self.through
+    }
+
     pub(crate) fn clip_box(&self) -> Box64 {
         self.clip
     }
@@ -613,14 +638,16 @@ impl Surface {
     /// batch's others.
     pub(crate) fn submit(&mut self, draw: impl FnOnce(&mut bgl::Context)) {
         let (target, w, h, clip) = (self.target, self.width as u32, self.height as u32, self.clip);
+        let origin = self.origin.map(|v| v as i32);
         if self.batching {
-            if let Err(e) = device::keep(target, w, h, clip.corners(), &self.rounds, draw) { self.error.get_or_insert(e); }
+            if let Err(e) = device::keep(target, w, h, origin, clip.corners(), &self.rounds, draw) { self.error.get_or_insert(e); }
             return;
         }
-        let whole = clip == Box64 { x0: 0, y0: 0, x1: w as i64, y1: h as i64 };
+        let whole = clip == self.own();
         let result = device::with(|d| {
             let context = &mut d.context;
             context.begin(target, w, h);
+            context.set_origin(origin);
             if !whole {
                 context.set_clip(clip.corners());
             }
@@ -725,7 +752,7 @@ impl Surface {
             return;
         }
         crate::work::add(1);
-        let whole = c == Box64 { x0: 0, y0: 0, x1: self.width as i64, y1: self.height as i64 };
+        let whole = c == self.own();
         self.submit(|ctx| if whole { ctx.clear(word(color)) } else { ctx.solid(word(color), &[c.corners()]) });
         self.mark(c);
     }
@@ -733,15 +760,19 @@ impl Surface {
     /// Read the whole surface back as canonical BGRA rows `stride` bytes apart, after the
     /// submissions that write it; the row padding is left as it was (section 3).
     pub fn read(&self, pixels: &mut [u8], stride: usize) -> Result<(), i64> {
-        self.read_rect([0, 0, self.width, self.height], pixels, stride)
+        self.read_rect([0, 0, self.width(), self.height()], pixels, stride)
     }
 
-    /// Read the rectangle `[x, y, width, height]` back as `read` does the whole surface.
+    /// Read the rectangle `[x, y, width, height]` back as `read` does the whole surface. A group has only the part of it that is
+    /// seen, and anything beyond that is EINVAL.
     pub fn read_rect(&self, rect: [usize; 4], pixels: &mut [u8], stride: usize) -> Result<(), i64> {
         if self.batching { return Err(-abi::errno::EAGAIN); }
         let stride = u32::try_from(stride).map_err(|_| -abi::errno::EINVAL)?;
         let mut r = [0u32; 4];
-        for (to, &v) in r.iter_mut().zip(&rect) { *to = u32::try_from(v).map_err(|_| -abi::errno::EINVAL)?; }
+        let from = [self.origin[0] as usize, self.origin[1] as usize, 0, 0];
+        for ((to, &v), from) in r.iter_mut().zip(&rect).zip(from) {
+            *to = v.checked_sub(from).and_then(|v| u32::try_from(v).ok()).ok_or(-abi::errno::EINVAL)?;
+        }
         let mut record = [0u8; abi::record::SIZE];
         match gpu::uninterrupted(|| gpu::readback(self.target, r, pixels, stride, &mut record)) {
             0 => Ok(()),

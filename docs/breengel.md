@@ -1099,10 +1099,15 @@ of it. What was drawn before has what the picture held then.
 puts that down with a style. In a group, `push_clip`, round clips, and the matrix hold as outside. `Filter::Blur` blurs the group, and `Filter::Shadow` puts
 a blurred copy in one color under it. `Surface::blur_behind` blurs what is already drawn inside a box.
 
-Each group has a layer of its own. Groups may be 64 deep in each other, and the layers that are open at a time have 96 Mi pixels together (384 MiB), or
-three times those of the surface where that is more. A group beyond either limit has no layer: what is in it goes where the group would, without its
-opacity, mode, and filters, and one that only takes away, as a mask does, is not drawn. What no one sees, because its box is outside of the clip or its opacity
-is 0, is not drawn either. A layer never shows what an earlier one left in it, and a blur in a group reads nothing beyond the group.
+Each group has a layer of its own, as large as what is seen of the group and of what its filters reach, in steps of 64 pixels, wherever that is on the surface.
+Places in a group are still those of the surface, and so are `width` and `height`. Groups may be 64 deep in each other, and the layers that are open at a time
+have 96 Mi pixels together (384 MiB), or three times those of the surface where that is more.
+
+A group beyond either limit has no layer. What is in it is then drawn as it is, without mode and filters, where its opacity is at least a half, and not at all
+where it is less. With an opacity of o a pixel is wrong by 1 - o of what the group changes in the first case and by o in the second, so this is always the smaller
+of the two. The opacities of such groups that are in each other count together. One that only takes away, as a mask does, is not drawn. What no one sees,
+because its box is outside of the clip or its opacity is 0, is not drawn either. A layer never shows what an earlier one left in it, and a blur in a group
+reads nothing beyond the group.
 
 A blur is a Gaussian within 3 of 255, and beyond a deviation of 4 it is made from a smaller picture, so that its cost does not grow with it.
 `shadow` and `inner_shadow` compute the shadow of one box with no picture between. For unequal corners they take the largest radius for all four, and a sigma over 46,340 pixels counts as that.
