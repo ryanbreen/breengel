@@ -50,6 +50,7 @@ pub(super) struct Win {
     /// Where text goes in, in device pixels, for the windows of an input method.
     pub caret: abi::Rect,
     pub typing: super::keying::Typing,
+    menus: Vec<more::MenuList>,
     /// The last tick of the screen and the time between two, in nanoseconds.
     pub tick: u64,
     pub period: u64,
@@ -71,6 +72,8 @@ pub(super) struct App {
     pub chord: Option<(u64, Own)>,
     /// One that the program did not take, for the menus.
     passed_on: Option<Own>,
+    /// The menus that the bar should have, when they are others than it has.
+    menus: Option<Vec<more::MenuList>>,
     ending: Ending,
     /// What belonged to windows that are closed. AppKit may be inside one of their calls still, so
     /// they live until it is back in its own loop.
@@ -163,6 +166,10 @@ extern "C" fn appkit() -> ! {
             if let Some(event) = with_app(|app| app.passed_on.take()).flatten() {
                 view::pass_on(&event);
             }
+            // Here no menu is open, which the user would see change.
+            if let Some(menus) = with_app(|app| app.menus.take()).flatten() {
+                menu::show(&menus);
+            }
             let over = over();
             // All that is there already comes in before the program goes on.
             let until = if over { msg![class!("NSDate"), "distantPast"; Id] } else { msg![class!("NSDate"), "distantFuture"; Id] };
@@ -243,6 +250,7 @@ fn start() -> Result<(), Error> {
             files: Vec::new(),
             chord: None,
             passed_on: None,
+            menus: None,
             ending: Ending::No,
             gone: Vec::new(),
         }));
@@ -308,7 +316,7 @@ pub fn create(width: u32, height: u32, _buffers: u32, _tree_kib: u32) -> Result<
             id: app.ids, window, view, layer: layer.clone(), frames: Frames::new(target, (width, height)), scale,
             queue, commit: 0, pixels: 0, meta: abi::Meta::ZERO,
             ordered: false, covered: false, minimized: false, focused: false, shown: (0, 0), together: false,
-            cursor: 0, fine: false, owed: (0.0, 0.0), caret: abi::Rect::default(), typing: Default::default(), tick: 0, period: 0, link: None, frame_asked: 0,
+            cursor: 0, fine: false, owed: (0.0, 0.0), caret: abi::Rect::default(), typing: Default::default(), menus: Vec::new(), tick: 0, period: 0, link: None, frame_asked: 0,
         });
         (app.ids, app.windows.len())
     }).expect("started above");
@@ -619,6 +627,32 @@ pub fn set_fine_scroll(id: u64, fine: bool) -> Result<(), Error> {
 /// Say where text goes in, for the windows that an input method opens beside it.
 pub fn set_caret(id: u64, caret: abi::Rect) -> Result<(), Error> {
     with(id, |w| w.caret = caret)
+}
+
+/// Whether the system shows a window's menus, in a bar that is not the window's.
+pub const HAS_MENUS: bool = true;
+
+/// The window's menus. The menu bar has them while the window has the keyboard, among the items that every
+/// Mac program has (`menu`).
+pub fn set_menus(id: u64, menus: Vec<more::MenuList>) -> Result<(), Error> {
+    let view = with(id, |w| {
+        let other = w.menus != menus;
+        w.menus = menus;
+        other.then(|| w.view.clone())
+    })?;
+    if let Some(view) = view {
+        let alone = with_app(|app| app.windows.len() == 1).unwrap_or(false);
+        if alone || with(id, |w| w.focused)? {
+            show_menus(view.id());
+        }
+    }
+    Ok(())
+}
+/// The bar gets the menus of this view's window.
+pub(super) fn show_menus(view: Id) {
+    let menus = with_view(view, |w| w.menus.clone());
+    with_app(|app| app.menus = menus);
+    go_around();
 }
 
 /// The program has no use for the key press of this number, which had Command held: the menus get it.

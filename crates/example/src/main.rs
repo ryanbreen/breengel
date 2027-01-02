@@ -2,7 +2,8 @@
 //!
 //! Three ways to start it open no window: `--measure` says how long a frame takes at 2560 by 1600,
 //! `--picture FILE` writes the window's first frame, and `--helper` starts the helper of its application, which shuts
-//! itself off and says what it can still do.
+//! itself off and says what it can still do. With `--say` the window opens, and what the user chooses from the menus
+//! or opens with the program is printed too.
 #![forbid(unsafe_code)]
 
 mod measure;
@@ -16,6 +17,8 @@ use breengel::tree::{Flag, Node, Role, Tree};
 use breengel::{Handled, Phase, Rect, Surface, Theme};
 use libbui::drawing;
 use libbui::text::{self, Align};
+use libbui::shortcut::Shortcut;
+use libbui::widget::menu_bar::{Menu, MenuItem};
 use libbui::widget::{button::Button, scroll_view::ScrollView, text_field::TextField, Widget};
 use libbui::{Key, WidgetEvent};
 use libgfx::blit::{self, Texture};
@@ -27,6 +30,9 @@ const MARGIN: i32 = 20;
 const PICTURE_SIZE: (i32, i32) = (240, 160);
 const COLUMN: i32 = PICTURE_SIZE.0;
 const TEXT: f32 = 15.0;
+/// The items of the menu.
+const COUNT: u16 = 1;
+const MOVE: u16 = 2;
 
 struct Example {
     size: (i32, i32),
@@ -46,6 +52,8 @@ struct Example {
     losses: u64,
     clicks: u32,
     opened: Option<String>,
+    /// Whether to print what the system hands over.
+    say: bool,
     moving: bool,
     /// Milliseconds that the shape has moved for.
     time: u64,
@@ -68,6 +76,7 @@ impl Example {
             losses: 0,
             clicks: 0,
             opened: None,
+            say: false,
             moving: true,
             time: 0,
         }
@@ -114,7 +123,25 @@ impl Example {
             self.moving = !self.moving;
             self.pause.set_label(if self.moving { "Pause" } else { "Move" });
             ui.set_animating(self.moving);
+            ui.set_menus(self.menus());
         }
+    }
+
+    /// Where the system has no menu bar, only their keys work here: this window draws none of its own.
+    fn menus(&self) -> Vec<Menu> {
+        vec![Menu { label: b"Example", items: vec![
+            MenuItem::new(&b"Count"[..], COUNT, Shortcut::cmd(b'k')),
+            MenuItem::separator(),
+            MenuItem::checkable(&b"Move the Dot"[..], MOVE, Shortcut::cmd(b'j'), self.moving),
+        ] }]
+    }
+
+    fn opened(&mut self, what: String) -> Handled {
+        if self.say {
+            println!("opened {what}");
+        }
+        self.opened = Some(what);
+        Handled::Redraw
     }
 
     fn scene(&self, fb: &mut Surface, theme: &Theme) {
@@ -147,6 +174,7 @@ impl App for Example {
             UiEvent::Layout => {
                 self.lay_out(ui);
                 ui.set_animating(self.moving);
+                ui.set_menus(self.menus());
                 Handled::Redraw
             }
             UiEvent::Pointer(input) => {
@@ -206,7 +234,14 @@ impl App for Example {
                 Handled::Redraw
             }
             UiEvent::Open(path) => {
-                self.opened = path.file_name().map(|name| name.to_string_lossy().into_owned());
+                self.opened(path.file_name().unwrap_or_default().to_string_lossy().into_owned())
+            }
+            UiEvent::OpenAddress(address) => self.opened(address.into()),
+            UiEvent::Menu(item) => {
+                self.pressed(item == COUNT, ui);
+                if self.say {
+                    println!("chose {item}: counted {}, moving {}", self.clicks, self.moving);
+                }
                 Handled::Redraw
             }
             UiEvent::WindowFocus(_) | UiEvent::FullScreen(_) => Handled::Redraw,
@@ -274,6 +309,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ["--measure"] => measure::run(),
         ["--picture", file] => picture::run(file),
         ["--helper"] => Ok(helper()?),
+        ["--say"] => Ok(app::run("BreenGL", SIZE, &mut Example { say: true, ..Example::new() })?),
         _ => Ok(app::run("BreenGL", SIZE, &mut Example::new())?),
     }
 }

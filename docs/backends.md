@@ -32,6 +32,8 @@ A new system is a third crate with the same names. `crates/suite` then says whet
 | `window::list` | which windows are in front, covered, or minimized | the kernel's | `NSWindow`'s | `xdg_toplevel`'s states |
 | `window::set_caret`, and the events `MARKED` and `TEXT` | text that is being composed | none yet | `NSTextInputClient` | `text-input-v3` |
 | `window::set_fine_scroll`, and `SCROLL_FINE`, `MAGNIFY`, `ROTATE` | a touchpad | none yet | `scrollWheel`, `magnifyWithEvent`, `rotateWithEvent` | `wl_pointer.axis_source`, and `pointer-gestures-v1` |
+| `window::set_menus`, `HAS_MENUS`, and the event `MENU` | [a window's menus](breengel.md#291-menus) | none: a program draws its own | `NSMenu`, joined with the menus that each program has | none: a program draws its own |
+| the events `OPEN` and `OPEN_ADDRESS` | files and addresses that the system hands over | none | `application:openURLs:`, and the bundle says which | the arguments, by the `Exec` and `MimeType` of a `.desktop` file |
 | `window::set_full_screen` | | none | the green button's own | `xdg_toplevel.set_fullscreen` |
 | `window::Trees` | the tree that a test reads a window by | shared pages | none | none |
 | keys | Linux's key codes, with the text that each makes ([below](#keys-and-text)) | the compositor's layout, which sends the text again on its own | `NSEvent`, through a table of key codes, and the input context | `wl_keyboard`'s codes are these. The text comes from its XKB keymap, which BreenGL would have to read |

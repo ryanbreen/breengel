@@ -12,7 +12,7 @@ the outlines.
 | | |
 | --- | --- |
 | Breenix | everything. Breenix still builds from its own copy, and [docs/breenix.md](docs/breenix.md) has the steps for taking this one |
-| macOS on Apple silicon | windows, the menu bar, full screen, light and dark, Retina, touchpads, input methods, and the clipboard. Drags to and from other programs are written, and not tried yet |
+| macOS on Apple silicon | windows, the menu bar with a program's own menus, full screen, light and dark, Retina, touchpads, input methods, and the clipboard. Drags to and from other programs are written, and not tried yet |
 | Linux, FreeBSD | not yet. [docs/backends.md](docs/backends.md) says what each needs |
 
 ## Try it on a Mac

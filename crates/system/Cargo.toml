@@ -13,3 +13,7 @@ libgfx-ref = { path = "../libgfx-ref" }
 libshape = { path = "../libshape" }
 libgfx = { path = "../libgfx" }
 libimg = { path = "../libimg" }
+
+[[test]]
+name = "appkit"
+harness = false

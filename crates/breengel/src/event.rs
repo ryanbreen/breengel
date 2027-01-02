@@ -121,8 +121,11 @@ pub enum Event {
     /// Two fingers turning, in degrees, left positive.
     Rotate { x: i32, y: i32, degrees: f32, phase: Phase },
     /// What an input method shows and has not settled yet, with the part that it changes now, in bytes
-    /// of `text`. Empty text says that there is none any more. Settled text comes as `Text`.
+    /// of `text`. Empty text says that there is none any more. Settled text comes as `Text`. Where
+    /// `MarkedPart`s came before it, they are the beginning of the text, and `selected` counts from there.
     Marked { text: String, selected: (usize, usize) },
+    /// The beginning of a long text that `Marked` ends, or the next piece of it.
+    MarkedPart { text: String },
     /// The window is on a screen with this many device pixels to the logical unit now. A
     /// `ResizeRequested` with its size there follows.
     ScaleChanged { scale: u32 },
@@ -132,6 +135,10 @@ pub enum Event {
     FullScreen { full: bool },
     /// The user opens a file with this program. `whole` is false when the path goes on in the next one.
     Open { path: Vec<u8>, whole: bool },
+    /// The system hands over an address that the program said it opens. `whole` is as in `Open`.
+    OpenAddress { address: String, whole: bool },
+    /// The user chose the item with this action from the menus of `Window::set_menus`.
+    Menu { action: u16 },
     /// A kind Breengel does not know.
     Unknown { kind: u16 },
 }
@@ -225,10 +232,13 @@ impl Event {
             more::MAGNIFY => Event::Magnify { x: raw.x, y: raw.y, change: raw.scroll_y as f32 / 1e6, phase: Phase::of(raw.button) },
             more::ROTATE => Event::Rotate { x: raw.x, y: raw.y, degrees: raw.scroll_y as f32 / 1e3, phase: Phase::of(raw.button) },
             more::MARKED => Event::Marked { selected: (raw.x.max(0) as usize, raw.y.max(0) as usize), text },
+            more::MARKED_PART => Event::MarkedPart { text },
             more::SCALE => Event::ScaleChanged { scale: raw.width },
             more::APPEARANCE => Event::AppearanceChanged { dark: raw.pressed != 0 },
             more::FULL_SCREEN => Event::FullScreen { full: raw.pressed != 0 },
             more::OPEN => Event::Open { path: raw.text().to_vec(), whole: raw.flags & 1 == 0 },
+            more::OPEN_ADDRESS => Event::OpenAddress { address: text, whole: raw.flags & 1 == 0 },
+            more::MENU => Event::Menu { action: raw.button as u16 },
             kind => Event::Unknown { kind },
         }
     }

@@ -45,6 +45,7 @@ use libbui::layout::logical;
 use libbui::pointer::{Followed, Shape};
 use libbui::shortcut::types_text;
 use libbui::tree::Tree;
+use libbui::widget::menu_bar::{Menu, MenuAction};
 use libbui::{InputState, Key, KeyInput, Theme};
 use libgfx::surface::Surface;
 use libgfx::ttf_font::CachedFont;
@@ -95,6 +96,10 @@ pub enum UiEvent<'a> {
     FullScreen(bool),
     /// The user opens this file with the app.
     Open(&'a std::path::Path),
+    /// The user opens this address with the app, which its bundle names the beginning of (`--schemes`).
+    OpenAddress(&'a str),
+    /// The user chose the item with this action from the menus of `Ui::set_menus`, or pressed its keys.
+    Menu(MenuAction),
 }
 
 /// What one step of a wheel scrolls by where an app scrolls by units.
@@ -149,6 +154,7 @@ pub struct Ui {
     title: Option<String>,
     caret: Option<[i32; 4]>,
     full_screen: Option<bool>,
+    menus: Option<Vec<Menu>>,
     poll: Option<Duration>,
     poll_on: Vec<PollFd>,
     mono: Mono,
@@ -185,6 +191,7 @@ impl Ui {
             title: None,
             caret: None,
             full_screen: None,
+            menus: None,
             poll: None,
             poll_on: Vec::new(),
             mono: Mono::default(),
@@ -246,6 +253,17 @@ impl Ui {
     /// Fill the screen with the window, or end that. `UiEvent::FullScreen` says when it is so.
     pub fn set_full_screen(&mut self, full: bool) {
         self.full_screen = Some(full);
+    }
+    /// Whether the system has a bar for the app's menus. Where it has none, an app draws them in its window,
+    /// with `libbui`'s `MenuBar`.
+    pub fn has_menu_bar() -> bool {
+        breengel_system::window::HAS_MENUS
+    }
+    /// The app's menus, in place of those before. What the user chooses comes as `UiEvent::Menu`, and so do the
+    /// keys beside an item, on every system: no control gets them first. Where `has_menu_bar` is true, the bar shows them
+    /// among what each program has there: Close, Undo and the rest of Edit, and Full Screen.
+    pub fn set_menus(&mut self, menus: Vec<Menu>) {
+        self.menus = Some(menus);
     }
     /// Send `UiEvent::Timer` after `delay_ms`, then each `period_ms` unless it is 0.
     pub fn timer(&mut self, id: u64, delay_ms: u64, period_ms: u64) {
@@ -333,8 +351,11 @@ pub struct Runner<'a, A: App> {
     fonts_changed: bool,
     /// The look changed, or the scale did: everything is laid out and drawn again.
     anew: bool,
-    /// The path of a file to open, as far as it has come.
+    /// The path of a file to open, or an address, as far as it has come.
     opening: Vec<u8>,
+    menus: Vec<Menu>,
+    /// The beginning of a text that an input method shows.
+    marked: String,
     /// Whether the tree had a reader at the last frame.
     read: bool,
     shape: Followed,
@@ -357,6 +378,8 @@ impl<'a, A: App> Runner<'a, A> {
             fonts_changed: false,
             anew: false,
             opening: Vec::new(),
+            menus: Vec::new(),
+            marked: String::new(),
             read: false,
             shape: Followed::default(),
         }
@@ -430,6 +453,11 @@ impl<'a, A: App> Runner<'a, A> {
     }
 
     fn key(&mut self, key: &KeyInput<'_>) -> Handled {
+        let menus = self.ui.menus.as_ref().unwrap_or(&self.menus);
+        if let Some(item) = menus.iter().flat_map(|menu| &menu.items).find(|item| !item.separator && item.shortcut.matches(key)) {
+            let (action, enabled) = (item.action, item.enabled);
+            return if enabled { self.send(&UiEvent::Menu(action)) } else { Handled::NoChange };
+        }
         if self.app.close_keys() && libbui::shortcut::window_action(key).is_some() {
             return self.close();
         }
@@ -516,7 +544,16 @@ impl<'a, A: App> Runner<'a, A> {
             }
             Event::Magnify { change, phase, .. } => self.send(&UiEvent::Magnify { change: *change, phase: *phase }),
             Event::Rotate { degrees, phase, .. } => self.send(&UiEvent::Rotate { degrees: *degrees, phase: *phase }),
-            Event::Marked { text, selected } => self.send(&UiEvent::Marked { text, selected: *selected }),
+            Event::MarkedPart { text } => {
+                self.marked.push_str(text);
+                Handled::NoChange
+            }
+            Event::Marked { text, selected } => {
+                let text = core::mem::take(&mut self.marked) + text;
+                // A part may have been lost.
+                let place = |at: usize| (0..=at.min(text.len())).rev().find(|&at| text.is_char_boundary(at)).unwrap_or(0);
+                self.send(&UiEvent::Marked { text: &text, selected: (place(selected.0), place(selected.1)) })
+            }
             Event::FullScreen { full } => self.send(&UiEvent::FullScreen(*full)),
             Event::ScaleChanged { scale } => {
                 self.ui.scale = (*scale).clamp(1, 2);
@@ -534,6 +571,13 @@ impl<'a, A: App> Runner<'a, A> {
                 let path = core::mem::take(&mut self.opening);
                 self.send(&UiEvent::Open(std::ffi::OsStr::from_bytes(&path).as_ref()))
             }
+            Event::OpenAddress { address, whole } => {
+                self.opening.extend(address.as_bytes());
+                if !whole { return Handled::NoChange; }
+                let address = core::mem::take(&mut self.opening);
+                self.send(&UiEvent::OpenAddress(&String::from_utf8_lossy(&address)))
+            }
+            Event::Menu { action } => self.send(&UiEvent::Menu(*action)),
             Event::KeyPress { text, repeat, .. } => {
                 if !repeat {
                     self.typed = source_order(serial).map(|(source, _)| (source, text.clone()));
@@ -552,6 +596,7 @@ impl<'a, A: App> Runner<'a, A> {
             // The rest of a path may be among them.
             Event::Overflow { .. } => {
                 self.opening.clear();
+                self.marked.clear();
                 Handled::NoChange
             }
             Event::CloseRequested => self.close(),
@@ -629,6 +674,12 @@ impl<'a, A: App> Runner<'a, A> {
         if let Some(caret) = self.ui.caret.take() {
             let [x, y, w, h] = caret.map(|v| v * self.ui.scale as i32);
             win.set_caret(x, y, w, h);
+        }
+        if let Some(menus) = self.ui.menus.take() {
+            if let Err(e) = win.set_menus(&menus) {
+                eprintln!("{}: menus: {e}", program());
+            }
+            self.menus = menus;
         }
         if let Some(full) = self.ui.full_screen.take() {
             if let Err(e) = win.set_full_screen(full) {

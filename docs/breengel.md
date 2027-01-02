@@ -1199,3 +1199,32 @@ ended when it makes that call, so BreenGL does not use it.
 `ID.HELPER`, and signs it with the App Sandbox and no other right. `crates/example-helper` is one: it tries the same thirteen things before and
 after `shut_off()`, and `breengel-example --helper` prints what came of them. The first start of a helper on a Mac takes about 0.2 seconds,
 in which the system makes its container, and a later one about 15 ms. Breenix has no such call yet, and there `shut_off` returns `ENOSYS`.
+
+## 29. What the system shows for a window, and hands to it
+
+### 29.1 Menus
+
+`Ui::set_menus` takes the menus of `libbui::widget::menu_bar`, the same that the widget `MenuBar` draws. What the user chooses comes as
+`UiEvent::Menu(action)`. The keys beside an item do the same on every system, and come before every control, before Command W
+and Q, and before `UiEvent::Key`. The keys of a dimmed item do nothing. A program sets the menus again whenever an item's state changes.
+
+`Ui::has_menu_bar()` is true on macOS, where the bar at the top of the screen shows them. It is false on Breenix, where a program draws a
+`MenuBar` in its window.
+
+Each Mac program has some menus anyway: its own with About, Services, Hide, and Quit, then File with Close, Edit, View with Full Screen, Window, and Help. A program's menu with
+one of these titles is joined with it: above what is there in File and View, and below it in Edit, Window, and Help. Any other stands before Window.
+An item of Edit gives way to one of the program that has the same key, and Close takes Shift Command W when the program uses Command W.
+The bar shows the menus of the window that has the keyboard. It changes between two events, and never while a menu is open.
+
+### 29.2 Files and addresses
+
+`UiEvent::Open` is a file, and `UiEvent::OpenAddress` an address, such as one that begins with `https:`. Both come to a program that runs, and to one that
+the system starts for them, after its first `UiEvent::Layout`. `breengel-bundle` writes what a program may be given: `--opens`, `--html`, and `--schemes http,https`.
+The user chooses in the system's settings which program gets the addresses of the web.
+
+### 29.3 Text that is not settled
+
+While an input method composes, `UiEvent::Marked` has the text that it shows, with the part that it changes now, and a program draws it at the
+caret. The text that comes of it is a `UiEvent::Key`. `Ui::set_caret` says where in the window text goes in, and the input method's list opens beside that
+place. `TextField` has `set_marked` and `caret` for both. A program that shows text of its own draws the marked text there, and sets the caret after
+each event that moves it: also when the page scrolls under it.
