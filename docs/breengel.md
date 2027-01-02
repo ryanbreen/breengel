@@ -306,7 +306,7 @@ wrapper, which counts calls and bytes per thread.
 **The independent square.** Four independently specified edges surround a 1,022 px square
 at (1,1) within a 1,024×1,024 target. The CPU crossing bound is **214,084**, with at least
 8,192 sub-scanline visits. There are 16 crossings per interior row, on 1,022 rows. The exact
-GPU estimate is `8192 × (1024² + 1024 × 16 × 1022) + 1024²` = **145,761,501,184**, including
+GPU estimate is `p × (1024² + 1024 × 16 × 1022) + 1024²` = `p` × **17,793,024** + 1,048,576, where `p` is a crossing's price in [stream.md](stream.md), including
 the blend copy. It is summed over submissions individually below the unchanged 2³¹ cap.
 Neither omitting CPU crossing/sort work nor omitting GPU span fill can satisfy both checks.
 
@@ -1054,3 +1054,281 @@ In Breenix's copy.
 
 The numbers are Linux's, on every system: EPERM 1, ENOENT 2, ESRCH 3, EINTR 4, EIO 5,
 EAGAIN 11, ENOMEM 12, EACCES 13, EFAULT 14, EBUSY 16, ENODEV 19, EINVAL 22, EMFILE 24, ENOSYS 38, ETIMEDOUT 110, EDQUOT 122.
+
+## 26. Paints, glyphs, and paths
+
+`libgfx::paint` and `libgfx::glyphs` draw what a page of text and pictures needs beside the shapes of section 5. Each call costs what
+its pixels cost, and a shape over a whole window is one draw. They need `gpu::PAINTS`. Without it, which is Breenix so far, a call
+that the older pipelines cannot do draws nothing, and the surface's `error` says `ENODEV`.
+
+### 26.1 Places, the matrix, and the clip
+
+Places are floats, in the units of the matrix that `push_matrix` set, and pixels without one. A matrix `[a, b, c, d, e, f]` is
+CSS's: `x' = a x + c y + e` and `y' = b x + d y + f`. It holds for `paint`, for `glyphs`, and for the place of a round clip. The calls of
+sections 5 and 8 and `push_clip` go on in pixels.
+
+`push_round_clip` sets a clip with round corners and smooth edges. It holds for everything that is drawn, by the older calls too, and at most
+eight hold at a time. A clip with square corners on whole pixels is an ordinary one and does not count.
+
+An edge covers a pixel by its distance from the pixel's center. The coverage of a straight edge is exact, and that of a corner is within 9 of 255 of
+the area, or 13 where a matrix turns and stretches it. Where two radii are longer than the side between them, all are made smaller by the same factor.
+
+### 26.2 Fills
+
+| Fill | |
+| --- | --- |
+| `Color` | one color with alpha |
+| `Linear` | along the line between two points |
+| `Radial` | from a point out to an ellipse |
+| `Conic` | clockwise round a point, in turns, where 0 is upward |
+| `Picture` | a part of a picture, stretched over a box |
+
+A gradient has 1 to 64 stops, in the order of their places. Between two stops colors are mixed premultiplied, each channel within 2 of 255 of the formula. Beyond the ends
+it has the color of the end, or begins again with `repeat`. Two stops at one place make a hard edge.
+
+A picture that is drawn larger mixes the four nearest pixels, and one that is drawn smaller has the mean of what falls on a pixel, from up to 8 x 8
+samples. With `smooth` off every pixel has the nearest one. One of which a pixel has more than 16 texels is made smaller first, by five to sixteen times in
+a step, so four steps are the most that any picture takes, and one of a single texel is drawn at once, however small its box is.
+
+`Texture::from_pixels` makes a picture from rows of BGRA or RGBA, premultiplied or not, and `Texture::replace` writes new pixels over a part
+of it. What was drawn before has what the picture held then.
+
+### 26.3 Style, groups, and filters
+
+`Style` has an opacity and one of the 16 blend modes of W3C's Compositing and Blending Level 1. `Surface::group` draws several things as one picture and then
+puts that down with a style. In a group, `push_clip`, round clips, and the matrix hold as outside. `Filter::Blur` blurs the group, and `Filter::Shadow` puts
+a blurred copy in one color under it. `Surface::blur_behind` blurs what is already drawn inside a box.
+
+Each group has a layer of its own, as large as what is seen of the group and of what its filters reach, in steps of 64 pixels, wherever that is on the surface.
+Places in a group are still those of the surface, and so are `width` and `height`. Groups may be 64 deep in each other, and the layers that are open at a time
+have 96 Mi pixels together (384 MiB), or three times those of the surface where that is more.
+
+A group beyond either limit has no layer. What is in it is then drawn as it is, without mode and filters, where its opacity is at least a half, and not at all
+where it is less. With an opacity of o a pixel is wrong by 1 - o of what the group changes in the first case and by o in the second, so this is always the smaller
+of the two. The opacities of such groups that are in each other count together. One that only takes away, as a mask does, is not drawn. What no one sees,
+because its box is outside of the clip or its opacity is 0, is not drawn either. A layer never shows what an earlier one left in it, and a blur in a group
+reads nothing beyond the group.
+
+A blur is a Gaussian within 3 of 255, and beyond a deviation of 4 it is made from a smaller picture, so that its cost does not grow with it.
+`shadow` and `inner_shadow` compute the shadow of one box with no picture between. For unequal corners they take the largest radius for all four, and a sigma over 46,340 pixels counts as that.
+
+Inside a group the 5 x 7 letters and the console's letters (sections 8.1 and 8.2) leave their whole cells opaque, and letters with an edge for each of a
+pixel's three parts have one edge for all three.
+
+### 26.4 Glyphs
+
+`draw_glyphs` takes a font, a size, and a list of glyphs, each by its number with its own place, and draws them in one color. A font is whatever implements
+`libfont::path::Outlines`. Level text begins at a quarter of a pixel across, and its baseline is on a whole pixel. Turned text has quarters both ways.
+
+The glyphs of all fonts are kept in pages of 1024 x 1024 pixels, 16 at most, which is 64 MiB. When all are full, the page that was not used for the longest time
+is emptied. A glyph larger than 256 pixels is not kept. It is drawn as a path.
+
+Where a font has colors, as one of emoji does, a glyph is drawn in them, and the color of the text is only what the font leaves to it. Such a glyph is drawn
+once for its size and kept as a picture, up to 32 MiB of them. What it takes is added up before: each fill by the pixels of its box, each group, and each draw. Above
+256 Mi pixels it is drawn at a half of its size, or a half of that, and enlarged. One with a side of more than 512 pixels is drawn anew each time, as far as it
+is seen, where that takes up to 32 Mi pixels, and otherwise kept with a side of 1,024.
+
+A glyph that cannot be made, because it is broken or wants too much, is left out. That is remembered, and the frame has no error of it. In colors that are
+broken or want too much it is drawn by its outline. What the device refuses, for want of memory or for another reason of its own, is not remembered: the glyph
+is left out of that frame or drawn by its outline, and the next frame draws it as it is. A font is known by its number, from the one counter
+`libfont::path::next_id`, so two fonts never have one glyph in common.
+
+### 26.5 Paths
+
+`fill_path` fills contours of lines and curves, by the nonzero or the even-odd rule, with any fill and any style. A curve is cut into lines that are no farther than 0.04 of
+a pixel from it, and the coverage is the area. A large path is made in tiles of 32 x 32 pixels along its edges, and what is inside is drawn without coverage.
+
+It gives an error for a path of which it drew nothing: `GlyphTooComplex` for more than 65,536 lines or a number that is not finite, `GlyphTooExpensive` where the lines
+want more work than a device takes or groups have no more room, and `Device` for what the device refused, which the surface's `error` says too. A path of which nothing is to be
+seen, since it is empty, outside of the clip, or without opacity, is no error.
+
+## 27. Shaping text (`libshape`)
+
+`libshape` says which glyphs a text becomes and where they go. It has no window, no device, and no unsafe code, so a layout asks it for widths where it
+likes. `libgfx::glyphs` draws what it gives (section 26.4).
+
+```rust
+let face = Face::parse(bytes, 0)?;                                  // or Face::over, for bytes that are mapped
+let levels = Levels::new(text, None);                               // which way each part runs
+for run in levels.runs(text) {                                      // one direction and one script
+    let plan = Plan::new(&face, run.script, language("ar"), run.is_backward(), &[]);
+    plan.shape(&text[run.range], &mut glyphs);                      // id, cluster, advance, x, and y
+}
+let order = levels.line(text, line);                                // the parts of a line from left to right
+```
+
+### 27.1 Fonts
+
+A `Face` is one font of a file: TrueType outlines (`glyf`) or PostScript's (`CFF ` and `CFF2`), alone or in a collection, and varied along its axes
+(`fvar`, `avar`, `gvar`, `HVAR`, and `MVAR`). Its colors are those of `COLR` of both versions with `CPAL`, or pictures in `sbix` or `CBDT`. Everything that
+it gives is in the font's own units, where y goes up.
+
+A font may be damaged or made to do harm. What is wrong in one glyph or one rule leaves out that glyph or rule. Nothing in a font can be read without a budget, and
+each read and each turn of a loop takes a step from it: 4 million to read a font, and as many for a plan, 1 million for an outline, 4 million for a glyph in
+colors, and for text 2 million and 5,000 more for each byte of what is shaped at a time. That is at most 1,024 bytes. The system font that wants most
+takes 4.6 million steps for the 1,024 bytes that are worst for it, where it may take 7.1 million, and a step takes one to five nanoseconds. Past its budget a text
+stays as it is so far, and a glyph is left out.
+
+A longer text is shaped in pieces, which changes none of its glyphs and places. A piece ends after a space, or else where two letters neither join nor belong to one
+syllable, and it is shaped with 48 to 192 bytes of the text on each side, whose glyphs are then left out. So a letter has the form that its neighbors give it, and a
+pair its distance, across the end of a piece too. Where hundreds of letters are joined without an end, they keep their forms, and only a font whose words
+slope begins at the baseline again with each piece.
+
+Numbers of a font are of a type whose sums and products stop at its largest. Should a panic come from a font all the same, the feature `std`, which is on by
+itself, catches it: a piece of text is then a box for each of its characters.
+
+### 27.2 Scripts
+
+| Scripts | How |
+| --- | --- |
+| Latin, Greek, Cyrillic, and all that are not below | ligatures, kerning, and marks, from `GSUB`, `GPOS`, and `kern`. Marks without a rule are put over and under their letters |
+| Arabic, Syriac, and the others whose letters join | the forms of each letter by what is beside it, from Unicode's joining types |
+| Hebrew | points in the order that fonts expect, and letters with points where a font has them whole |
+| Devanagari, Bengali, Gurmukhi, Gujarati, Odia, Tamil, Telugu, Kannada, and Malayalam | syllables, with the half forms, the forms below and after, the reph, and the vowel signs moved to where they are read |
+| Khmer, Burmese, Tibetan, Sinhala, and the scripts of the Universal Shaping Engine | syllables of their own |
+| Thai and Lao | the vowel sign that is written in two parts, and the order of tone marks |
+| Korean | syllables from their letters, and back where a font has only these |
+
+A font with Apple's tables is shaped by `morx`, and its glyphs are placed by `kerx` and `trak`, since such a font was made for them.
+
+`Levels` is the Unicode Bidirectional Algorithm (UAX #9), and it passes both of Unicode's test files. `scripts` is UAX #24, and `emoji` finds
+the parts of a text that are pictures (UTS #51). Breaking lines is the caller's, as is the choice of a font.
+
+### 27.3 Beside Core Text
+
+`crates/system/tests/core_text.rs` shapes the names of languages, countries, scripts, and currencies in each language that macOS knows with the fonts of a Mac,
+and compares glyphs, places, widths, and outlines with Core Text's from the same font. Of about 120 fonts, with 822 to 6,022 words each, most have every word
+alike. The least alike are 97.5% for some Latin fonts that have no rules for marks, 97.6% for Kharoshthi, and 98.3% to 99.8% for about a dozen others. Made words of
+any letters in any order, which no language has, are alike in 97% and more for Devanagari, Khmer, Burmese, and Thai. What is known to differ: the width of Tibetan
+stacks for which a font has no ligature, in one font, and the places of some points over Hebrew letters that Unicode has for compatibility.
+
+### 27.4 In the widgets
+
+The text of `libbui` comes here by itself where its own fonts do not show it: for letters that they lack, for scripts that have to be shaped, and for emoji of several
+characters. `fonts::holding` names the system's font for a letter. Such a stretch has whole pixels for its width and stands on the baseline of the text beside it. A line with words
+from right to left has them in the order in which they are read, and a field puts its caret, its selection, and a press there. Everything else is drawn as section
+8.3 says. A system without `gpu::PAINTS` shows a box for a letter that it lacks, as before.
+
+## 28. A helper that is shut off (`breengel::helper`)
+
+A file that came from somebody else can be read in a second program that can do little harm with it. `breengel::helper::start` starts
+one, and the two talk over one line, a `UnixStream`. The helper gets its end from `line()`, opens what it needs, such as fonts, and calls
+`shut_off()` before it reads the first byte. It inherits that line and nothing else: no other descriptor, no variable, and no argument. What it prints is thrown away.
+
+`shut_off()` says what it did:
+
+| Answer | What it means | What the helper does |
+| --- | --- | --- |
+| `Ok(())` | everything below is shut, and nothing else of the system is open | goes on |
+| `Err(Open::Drivers)` | the same, but for drivers in the system's kernel, which macOS lets no process give back. macOS never gives a better answer | goes on, if its user accepts that |
+| `Err(Open::Some)` | something was not given back that should have been | ends |
+| `Err(Open::All(e))` | nothing has changed: `EPERM` for a program that is not signed as macOS wants it, and on Breenix `EINVAL` from a kernel that cannot give the filter to threads that run, or `ESRCH` if a thread has a filter of its own. There the process gets no more privileges from a program that it starts | ends |
+
+After `Ok` or `Open::Drivers`, and for as long as the process lives:
+
+- It opens no file, no folder, and no socket. Each try ends with error 24, too many open files, or on Breenix with error 1, not permitted.
+- It starts no other process. On macOS the sandbox lets it become one of the system's programs, and that one ends before its first line.
+- It finds no service of the system, and the rights to those that it had found are given back. So it opens no address, reads and writes no
+  clipboard, posts no notification, asks no keychain, reads and writes no preferences, sends no Apple event, and does not reach the window server.
+- What was open stays open: the line, a file, and memory, mapped files and shared memory among it. What it had read stays in its memory. It computes, and allocates.
+- Its threads go on, those that it starts and those that it had: they wait, wake each other, and end, whether they waited before the call or not.
+
+A framework that used a service before the call may go on saying that all went well, and nothing comes of it: what it writes to the clipboard
+or in its preferences then reaches nobody.
+
+What a process can still do on macOS after that, if a bad file takes it over:
+
+- **Open drivers of the kernel that the sandbox allows**, which are found without any service: those of keyboards and mice, of surfaces that programs share,
+  of the graphics device, and of power. Some of these act for the whole Mac, such as the state of Caps Lock. This is the way to other programs that stays open.
+- **Ask about the Mac and its user's programs:** the serial number, and where a running program's file is.
+- **Keep the port of the system's guard of tasks**, which is asked who may take hold of another process. Taking hold of one is refused.
+- **Wake another program by a semaphore that the two share**, if it got one from it before the call. Whose a semaphore is cannot be told, and a
+  process needs its own ones for its threads, so all of them stay. None comes over the line, and `start` gives none.
+- **Ask for the size of a file**, and make or remove empty folders in its own container, `~/Library/Containers/ID`, with attributes that hold a few words.
+
+So a helper is a good place to read a file, and its answer is still a stranger's: the program checks what comes back over the line.
+
+Three parts of macOS do this together. The App Sandbox comes with the signature, and holds from the first instruction: no network, and none
+of the user's files. `setrlimit` then sets the largest number of open files and of processes to zero, which only the superuser raises again. Last,
+`shut_off()` gives back the process's bootstrap port, by which services are found, and every other right to send to a Mach port behind which there may be a program. It judges a right by what it leads to, and keeps those to the
+process itself, to its threads, and to semaphores, clocks, and vouchers, which are objects of the kernel's.
+Two of its ports cannot be given back, neither by the process nor when it is started, and they are what `Open::Drivers` stands for.
+
+Before it changes anything, `shut_off()` asks the kernel whether the process runs in the sandbox, and reads in its signature that it has no other right. A helper that was signed
+without the sandbox, with the value false or a word in its place, or with any right beside it gets `EPERM`. The program itself does not have
+to be in the sandbox, and it sees every file as before. AppKit, Metal, and other frameworks that need a service may end the process after the call, so a helper does without them.
+
+`sandbox_init` once did this in one call. It is deprecated, and its manual page says that a program which is built with the macOS 27 SDK or a later one is
+ended when it makes that call, so BreenGL does not use it.
+
+`breengel-bundle PACKAGE --helper HELPER` builds the package `HELPER`, puts it into `Contents/Helpers/HELPER.app` with the identifier
+`ID.HELPER`, and signs it with the App Sandbox and no other right. `crates/example-helper` is one: it tries thirteen things before and
+after `shut_off()`, and `breengel-example --helper` prints what came of them. `crates/system/tests/shut_off.rs` tries more than thirty from inside, each service that the
+sandbox's profile for applications names among them, looks from outside at what came of it, and keeps thirty threads busy with each other from before the call until long after it. The first start of a helper on a Mac takes 0.2 to 0.4 seconds, in which the system makes its container, and a later one 40 to 60 ms.
+
+On Breenix `shut_off()` gives the process `PR_SET_NO_NEW_PRIVS` and a seccomp filter, and the threads that run already get both with the one
+that calls. The filter is a list of what is allowed, in `breenix/system/src/confine.rs`, and every other call ends with `EPERM`: reading, writing, and
+polling what is open, with descriptors that come over a line among it, memory and shared memory that is mapped from such a descriptor and never to be executed, threads, locks, clocks, and
+the end of the process. It sends signals only to itself, and no call tells it whether another process or thread is there: of the clocks
+it has those that are everybody's or its own, and of the locks those without priority inheritance. What comes over the line is the process's to use, a descriptor
+too, so whoever holds the other end must send only what the process may have. Nothing has to be signed, so a helper beside the program is shut off too.
+It also inherits what the program opened without `O_CLOEXEC`, which Rust's library never does.
+`breenix/system/examples/shut_off.rs` tries each call by its number, the allowed ones with what they may not have, and all of them with the
+number of another process, while it lives and once it is gone.
+
+## 29. What the system shows for a window, and hands to it
+
+### 29.1 Menus
+
+`Ui::set_menus` takes the menus of `libbui::widget::menu_bar`, the same that the widget `MenuBar` draws. What the user chooses comes as
+`UiEvent::Menu(action)`. The keys beside an item do the same on every system, and come before every control, before Command W
+and Q, and before `UiEvent::Key`. The keys of a dimmed item do nothing. A program sets the menus again whenever an item's state changes.
+
+`Ui::has_menu_bar()` is true on macOS, where the bar at the top of the screen shows them. It is false on Breenix, where a program draws a
+`MenuBar` in its window.
+
+Each Mac program has some menus anyway: its own with About, Services, Hide, and Quit, then File with Close, Edit, View with Full Screen, Window, and Help. A program's menu with
+one of these titles is joined with it: above what is there in File and View, and below it in Edit, Window, and Help. Any other stands before Window.
+An item of Edit gives way to one of the program that has the same key, and Close takes Shift Command W when the program uses Command W.
+The bar shows the menus of the window that has the keyboard. It changes between two events, and never while a menu is open.
+
+### 29.2 Files and addresses
+
+`UiEvent::Open` is a file, and `UiEvent::OpenAddress` an address, such as one that begins with `https:`. Both come to a program that runs, and to one that
+the system starts for them, after its first `UiEvent::Layout`. `breengel-bundle` writes what a program may be given: `--opens`, `--html`, and `--schemes http,https`.
+The user chooses in the system's settings which program gets the addresses of the web.
+
+### 29.3 Text that is not settled
+
+While an input method composes, `UiEvent::Marked` has the text that it shows, with the part that it changes now, and a program draws it at the
+caret. The text that comes of it is a `UiEvent::Key`. `Ui::set_caret` says where in the window text goes in, and the input method's list opens beside that
+place. `TextField` has `set_marked` and `caret` for both. A program that shows text of its own draws the marked text there, and sets the caret after
+each event that moves it: also when the page scrolls under it.
+
+### 29.4 For programs that read the screen
+
+`App::tree` says what the window shows: each part with its role, its name, its value, its place, and its state. On macOS that is
+also what VoiceOver gets, and every other program that the user lets read the screen. A program has nothing more to do for it.
+
+Nothing is made of a tree before somebody asks. The first question gives the program a turn at once (`Event::TreeRead`), so that the
+answer is whole. From then on each frame brings its tree, and what changed is announced: a name, a value, the keyboard's place, a selection, and
+what came or went. A node keeps its object for as long as its key stays, so a key has to stay with what it names.
+
+| Role | What macOS is told | What can be asked of it |
+| --- | --- | --- |
+| `Button`, `Link`, `Menuitem`, `Listitem` | `AXButton`, `AXLink` with its address from the value, `AXMenuItem`, `AXStaticText` | to be pressed |
+| `Checkbox`, `Switch`, `Radio`, `Tab` | `AXCheckBox`, and with `AXSwitch`; `AXRadioButton`, and with `AXTabButton`: 0, 1, or 2 for neither | to be pressed |
+| `Slider` | `AXSlider` with its value, its least, and its most | a step up or down |
+| `Textfield`, `Terminal` | `AXTextField`, `AXTextArea`, with the text and the selection. Of a secret only its length | the keyboard |
+| `Label`, `Text`, `Status` | `AXStaticText`, which says the value, or the name where there is none | |
+| `Page`, `Heading`, `Group` | `AXWebArea`, `AXHeading` with its level from the value, `AXGroup` | |
+| `List`, `Tablist`, `Menu`, `Menubar` | `AXList`, `AXTabGroup`, `AXMenu`, `AXToolbar` | |
+| `Image`, `Progressbar`, `Scrollbar`, `ScrollThumb`, `Splitter`, `Tooltip` | `AXImage`, `AXProgressIndicator` from 0 to 1, `AXScrollBar`, `AXValueIndicator`, `AXSplitter`, `AXHelpTag` | |
+| `Window`, `Canvas`, `Dialog` | the window itself, and `AXGroup` for the other two | |
+
+What is asked for comes to `App::act` with the node's key. An app that leaves that out gets what a user's hand would do: a press in the middle of
+what shows of the node, or the keyboard for the stop that is there, and an arrow for a step. A dimmed node takes nothing.
+
+A page of text gives a `Page` with a `Heading`, `Text`, or `Link` for each part that it lays out, in reading order. Two things are not there yet: the
+place of each letter, which VoiceOver's own cursor in a text would show, and the search for the next heading or link that it
+offers in a page of the web.

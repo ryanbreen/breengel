@@ -269,7 +269,8 @@ impl TextField {
         Rect::new(x, self.rect.y + self.rect.h / 4, 1, self.rect.h / 2)
     }
     pub fn cursor_x(&self) -> i32 {
-        self.text_x() + self.line(&self.theme).width(self.scroll, self.cursor)
+        let line = self.line(&self.theme);
+        self.text_x() + self.shown(&line, 1).map_or_else(|| line.width(self.scroll, self.cursor), |(edges, _)| edges.caret(self.cursor - self.scroll))
     }
     /// Losing the keyboard ends a drag.
     pub fn set_focused(&mut self, focused: bool) {
@@ -339,6 +340,15 @@ impl TextField {
         let starts: Vec<usize> = text.char_indices().map(|(at, _)| at).collect();
         Line { text, len: len.max(starts.len()), starts, step, size: self.em(theme), theme }
     }
+    /// The characters in view, and where the first is that is not, for a text that is not one glyph after another from the left.
+    /// The square look draws each character in a cell of its own, and has none.
+    fn shown(&self, line: &Line, scale: i32) -> Option<(text::Edges, usize)> {
+        if line.step > 0 || line.text.is_ascii() || line.theme.radius <= 0 { return None; }
+        let (from, room) = (self.scroll.min(line.len), self.room());
+        // Only whole characters are in view here. What is cut off would stand in the middle of a line that runs both ways.
+        let last = Line::first(from, line.len, |i| line.width(from, i + 1) > room).max(self.cursor.clamp(from, line.len));
+        Some((text::edges(line.part(from, last), line.size, scale, line.theme)?, last))
+    }
     /// Scroll as little as brings the caret into view.
     fn reveal(&mut self) {
         self.scroll_from(self.scroll);
@@ -364,6 +374,14 @@ impl TextField {
     fn at(&self, x: i32, between: bool) -> usize {
         let line = self.line(&self.theme);
         let x = x - self.text_x();
+        if let Some((edges, last)) = self.shown(&line, 1) {
+            return match (x < 0, x > edges.width) {
+                (false, false) => self.scroll + edges.at(x, between),
+                // Past the side where the text begins, and past the one where it goes on.
+                (before, _) if before != edges.backward => self.scroll.saturating_sub(1),
+                _ => if last < line.len { last + 1 } else { last },
+            };
+        }
         let edge = |i: usize| if i < self.scroll { -line.width(i, self.scroll) } else { line.width(self.scroll, i) };
         Line::first(0, line.len, |i| x < if between { (edge(i) + edge(i + 1) + 1) / 2 } else { edge(i + 1) })
     }
@@ -467,6 +485,11 @@ impl TextField {
         self.last_edit = Edit::Other;
         self.redraw = true;
     }
+    /// The text runs from right to left: its first letter does.
+    fn is_backward(&self) -> bool {
+        let line = self.line(&self.theme);
+        self.shown(&line, 1).is_some_and(|(edges, _)| edges.backward)
+    }
     /// Where Option Left or Right lands from `from`: the start of this or the previous
     /// word, or the end of this or the next one. A secret does not show where its words are.
     fn word_stop(&self, from: usize, forward: bool) -> usize {
@@ -556,7 +579,13 @@ impl TextField {
                 }
                 Key::Left | Key::Right | Key::Home | Key::End => {
                     let collapse = !input.shift && self.selection().is_some() && !line && !word;
-                    self.cursor = match input.key {
+                    // In a line that runs from right to left, left is onwards.
+                    let key = match input.key {
+                        Key::Left if self.is_backward() => Key::Right,
+                        Key::Right if self.is_backward() => Key::Left,
+                        key => key,
+                    };
+                    self.cursor = match key {
                         Key::Home => 0,
                         Key::End => len,
                         Key::Left if line => 0,
@@ -652,8 +681,12 @@ impl TextField {
             let left = x + line.width(field.scroll, from);
             let right = (x + line.width(field.scroll, to)).min(x + field.room());
             let high = text::line_height_at(line.size, theme);
-            let y = self.rect.y + (self.rect.h + high) / 2;
-            shapes::fill_rect(fb, left, y.min(self.rect.bottom() - 3), right - left, 1, theme.text_primary);
+            let y = (self.rect.y + (self.rect.h + high) / 2).min(self.rect.bottom() - 3);
+            if let Some((edges, _)) = field.shown(&line, 1) {
+                for (a, b) in edges.boxes(from - field.scroll..to - field.scroll) { shapes::fill_rect(fb, x + a, y, b - a, 1, theme.text_primary); }
+                return;
+            }
+            shapes::fill_rect(fb, left, y, right - left, 1, theme.text_primary);
             return;
         }
         if theme.radius <= 0 {
@@ -685,8 +718,13 @@ impl TextField {
         let high = text::line_height_at(size, theme).min(r.h - 4 * line).max(0);
         let top = r.y * s + (r.h * s - high * s) / 2;
         let to = |i: usize| left + text.device_width(self.scroll, i.max(self.scroll), s);
-        let last = Line::first(self.scroll, text.len, |i| to(i) > r.right() * s);
-        if let Some((a, b)) = self.selection().filter(|_| focused) {
+        let shown = self.shown(&text, s);
+        let last = shown.as_ref().map_or_else(|| Line::first(self.scroll, text.len, |i| to(i) > r.right() * s), |e| e.1);
+        if let (Some((a, b)), Some((edges, _))) = (self.selection().filter(|_| focused), &shown) {
+            for (a, b) in edges.boxes(a.max(self.scroll) - self.scroll..b.max(self.scroll) - self.scroll) {
+                libgfx::shapes::fill_rect(fb, left + a, top, b - a, high * s, theme.selected_focus);
+            }
+        } else if let Some((a, b)) = self.selection().filter(|_| focused) {
             let (a, b) = (to(a), to(b.min(last)));
             libgfx::shapes::fill_rect(fb, a, top, b - a, high * s, theme.selected_focus);
         }
@@ -705,7 +743,8 @@ impl TextField {
             // Before the first character with a gap, after the last, or centered between two, clear
             // of both.
             let back = if self.cursor == 0 { 2 * s } else if self.cursor == text.len { 0 } else { s / 2 };
-            libgfx::shapes::fill_rect(fb, to(self.cursor) - back, top, s, high * s, theme.text_primary);
+            let at = shown.as_ref().map_or_else(|| to(self.cursor), |(edges, _)| left + edges.caret(self.cursor - self.scroll));
+            libgfx::shapes::fill_rect(fb, at - back, top, s, high * s, theme.text_primary);
         }
         fb.pop_clip();
     }

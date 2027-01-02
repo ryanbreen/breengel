@@ -1,8 +1,10 @@
 //! The app runner's loop, driven with window events and no window.
 use breengel::app::{App, Next, Runner, Ui, UiEvent};
 use breengel::tree::{Node, Role, Tree};
-use breengel::{buttons, keys, Delivered, Event, Handled, Modifiers, Surface, Theme};
+use breengel::{buttons, Act, keys, Delivered, Event, Handled, Modifiers, Surface, Theme};
 use breengel_system::input::abi::derived_serial;
+use libbui::shortcut::Shortcut;
+use libbui::widget::menu_bar::{Menu, MenuItem};
 use libbui::Rect;
 
 /// An app that keeps what it is told, and has an unsaved document until told otherwise.
@@ -14,6 +16,8 @@ struct Notes {
     /// Command and Control W and Q are its own keys.
     own_keys: bool,
     stops: Vec<Rect>,
+    menus: bool,
+    nodes: Vec<Node>,
 }
 
 impl App for Notes {
@@ -24,6 +28,13 @@ impl App for Notes {
                     ui.focus.add(stop);
                 }
                 self.log.push(format!("layout {:?}", ui.size()));
+                if self.menus {
+                    let item = |action, shortcut| MenuItem::new(&b"Item"[..], action, shortcut);
+                    ui.set_menus(vec![Menu { label: b"File", items: vec![
+                        item(1, Shortcut::cmd(b't')), MenuItem::separator(), item(2, Shortcut::cmd(b'w')),
+                        MenuItem::disabled(&b"Back"[..], 3, Shortcut::cmd(b'[')), item(4, Shortcut::cmd(b'+')),
+                    ] }]);
+                }
             }
             UiEvent::Key(key) if !key.text.is_empty() => self.typed.push_str(key.text),
             UiEvent::Pointer(p) if p.mouse_pressed || p.mouse_released => {
@@ -33,6 +44,9 @@ impl App for Notes {
             UiEvent::OtherButton { button, pressed, x, y } => self.log.push(format!("{button:#x} {pressed} {x},{y}")),
             UiEvent::Focus(stop) => self.log.push(format!("focus {stop:?}")),
             UiEvent::Open(path) => self.log.push(format!("open {}", path.display())),
+            UiEvent::OpenAddress(address) => self.log.push(format!("address {address}")),
+            UiEvent::Marked { text, selected } => self.log.push(format!("marked {} {}", text.len(), &text[selected.0..selected.1])),
+            UiEvent::Menu(action) => self.log.push(format!("menu {action}")),
             UiEvent::Frame { elapsed_ms } => self.log.push(format!("frame {elapsed_ms}")),
             _ => return Handled::NoChange,
         }
@@ -44,7 +58,10 @@ impl App for Notes {
             key: "notes".into(), parent: None, role: Role::Window, name: "Notes".into(), value: "".into(),
             bounds: [0; 4], clip: [0; 4], flags: Vec::new(),
         };
-        Tree { root, children: Vec::new() }
+        Tree { root, children: self.nodes.clone() }
+    }
+    fn act(&mut self, key: &str, act: Act, _: &mut Ui) -> Option<Handled> {
+        (key == "notes/own").then(|| { self.log.push(format!("{act:?} {key}")); Handled::NoChange })
     }
     fn close(&mut self) -> bool {
         self.saved
@@ -84,6 +101,60 @@ fn a_path_that_lost_a_part_is_not_joined_to_the_next() {
     }
     drop(runner);
     assert_eq!(app.log[1..], ["open /a/long/picture", "open /b"]);
+}
+
+#[test]
+fn an_address_comes_whole() {
+    let mut app = Notes::default();
+    let mut runner = started(&mut app);
+    for (serial, address, whole) in [(1, "https://example.com/", false), (2, "a", true), (3, "http://b/", true)] {
+        runner.deliver(&event(serial, Event::OpenAddress { address: address.into(), whole }));
+    }
+    assert_eq!(app.log[1..], ["address https://example.com/a", "address http://b/"]);
+}
+
+#[test]
+fn what_a_screen_reader_asks_is_done_as_the_user_would() {
+    let node = |key: &str, bounds: [i64; 4]| Node {
+        key: key.into(), parent: None, role: Role::Button, name: "".into(), value: "".into(),
+        bounds, clip: [0, 0, 100, 100], flags: Vec::new(),
+    };
+    let nodes = vec![node("notes/a", [10, 10, 20, 10]), node("notes/own", [0; 4]), node("notes/half", [80, 50, 40, 10]), node("notes/out", [200, 0, 10, 10])];
+    let mut app = Notes { nodes, stops: vec![Rect::new(10, 10, 20, 10)], ..Notes::default() };
+    let mut runner = started(&mut app);
+    for (serial, key, act) in [(1, "notes/a", Act::Focus), (2, "notes/a", Act::Press), (3, "notes/own", Act::Press), (4, "notes/half", Act::Press),
+        (5, "notes/out", Act::Press), (6, "notes/gone", Act::Press)] {
+        runner.deliver(&event(serial, Event::Act { key: key.into(), act }));
+    }
+    assert_eq!(app.log[1..], ["focus Some(0)", "press 20,15", "release 20,15", "Press notes/own", "press 90,55", "release 90,55"]);
+}
+
+#[test]
+fn a_long_text_of_an_input_method_comes_whole() {
+    let mut app = Notes::default();
+    let mut runner = started(&mut app);
+    let part = |text: &str| Event::MarkedPart { text: text.repeat(80) };
+    for (serial, event) in [(1, part("\u{3042}")), (2, part("\u{3044}")), (3, Event::Marked { text: "\u{3046}".into(), selected: (477, 483) }),
+        (4, Event::Marked { text: "x".into(), selected: (0, 1) })] {
+        runner.deliver(&self::event(serial, event));
+    }
+    assert_eq!(app.log[1..], ["marked 483 \u{3044}\u{3046}", "marked 1 x"]);
+}
+
+#[test]
+fn the_keys_of_the_menus_choose_before_all_else() {
+    let mut app = Notes { menus: true, ..Notes::default() };
+    let mut runner = started(&mut app);
+    let command = Modifiers { logo: true, ..Modifiers::default() };
+    let with_shift = Modifiers { shift: true, ..command };
+    // W would close the window, `[` is dimmed, and Command Shift T is nobody's.
+    for (serial, code, text, held) in [(1, 20, "t", command), (2, 17, "w", command), (3, 26, "[", command), (4, 13, "=", command), (5, 13, "+", with_shift)] {
+        runner.deliver(&key(serial, code, text, held));
+    }
+    runner.deliver(&event(6, Event::Menu { action: 9 }));
+    assert!(!runner.quit());
+    assert_eq!(app.log[1..], ["menu 1", "menu 2", "menu 4", "menu 4", "menu 9"]);
+    assert_eq!(app.typed, "");
 }
 
 #[test]

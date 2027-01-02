@@ -168,6 +168,12 @@ fn what_the_costliest_streams_take() {
             params[2..4].copy_from_slice(&[1024, 1]);
             draw::encode(w, p::COVERAGE_SPANS, 0, 0, made.glyph, GLYPH, &[Instance { rect: [i as i32, 0, i as i32 + 1, 1], params }]);
         })),
+        ("draws of COVERAGE_SPANS on one pixel", 65_536, Box::new(move |w, i| {
+            if i == 0 { encode::begin(w, small[0]) }
+            let mut params = [0; 16];
+            params[2..4].copy_from_slice(&[1024, 1]);
+            draw::encode(w, p::COVERAGE_SPANS, 0, 0, made.glyph, GLYPH, &[Instance { rect: [5, 0, 6, 1], params }]);
+        })),
         ("commands BEGIN", 20 << 20, Box::new(move |w, i| encode::begin(w, small[i % 2]))),
     ];
     let wanted = std::env::var("ONLY").ok();
@@ -196,4 +202,199 @@ fn what_the_costliest_streams_take() {
         println!("{count:>8} {what}: {:.1} ms, {:.1} ms of it in the call; {:.1} MB, {plan:?}", all.as_secs_f64() * 1e3, encoded.as_secs_f64() * 1e3, words.len() as f64 * 4e-6);
     }
     println!("the slowest: {:.1} ms", slowest.as_secs_f64() * 1e3);
+}
+
+/// What a pixel of each pipeline takes beside one of `SOLID`, over the whole of a target of `SIDE`: the prices of
+/// `draw::steps` come from it. Each is drawn as often as makes the clock's own error small.
+#[test]
+#[ignore = "a measurement, of several seconds"]
+fn what_a_pixel_of_each_pipeline_takes() {
+    let side = std::env::var("SIDE").ok().and_then(|v| v.parse().ok()).unwrap_or(4096);
+    let made = make(side);
+    let (edge, full) = (side as i32, [0, 0, side as i32, side as i32]);
+    let one = |words: &mut Vec<u32>, pipe: u32, texture: u64, params: &[u32]| {
+        let mut all = [0; 16];
+        all[..params.len()].copy_from_slice(params);
+        // In bands that one stream may ask for.
+        let (_, rows) = largest(&made, side as usize, &|w, i| {
+            if i == 0 { encode::begin(w, made.large[0]); draw::encode(w, pipe, 7, texture, 0, 0, &[Instance { rect: full, params: all }]); }
+            w[HEAD + 3] = i as u32 + 1;
+        });
+        let rows = rows[HEAD + 3] as i32;
+        for y in (0..edge).step_by(rows as usize) {
+            encode::begin(words, made.large[0]);
+            draw::encode(words, pipe, 7, texture, 0, 0, &[Instance { rect: [0, y, edge, (y + rows).min(edge)], params: all }]);
+        }
+        (4 + draw::HEADER + draw::INSTANCE, side as usize * rows as usize)
+    };
+    const HEAD: usize = 4 + draw::HEADER;
+    let m = (-(1i32 << 20)) as u32;
+    let list: [(&str, u32, u64, Vec<u32>); 16] = [
+        ("COPY", p::COPY, made.texture, vec![]),
+        ("COPY_SCALED by 2", p::COPY_SCALED, made.texture, vec![0, 0, 0, 0, 2]),
+        ("NEAREST_SCALED", p::NEAREST_SCALED, made.texture, vec![0, 0, side, side, 0, 0, side / 2, side / 2]),
+        ("BOX_FILTER of 1", p::BOX_FILTER, made.texture, vec![0, 0, side, side, 0, 0, side, side]),
+        ("OVER", p::OVER, made.texture, vec![]),
+        ("OVER_STRAIGHT", p::OVER_STRAIGHT, made.texture, vec![]),
+        ("COVERAGE", p::COVERAGE, made.texture, vec![0, 0, 0, 0, 1]),
+        ("BITMAP_TEXT", p::BITMAP_TEXT, made.picture, vec![0, 0, 0, 0, 64, 64, side / 64, 1]),
+        ("LINE", p::LINE, 0, vec![0, 0, side - 1, side - 1]),
+        ("CIRCLE_FILL", p::CIRCLE_FILL, 0, vec![0, 0, side * 2]),
+        ("CIRCLE_OUTLINE", p::CIRCLE_OUTLINE, 0, vec![side / 2, side / 2, side * 2 / 3]),
+        ("ROUNDED_RECT of small corners", p::ROUNDED_RECT, 0, vec![0, 0, side, side, 20]),
+        ("ROUNDED_RECT of large corners", p::ROUNDED_RECT, 0, vec![0, 0, side, side, side / 2]),
+        ("GRADIENT_V", p::GRADIENT_V, 0, vec![0, side, 0xff80_4020]),
+        ("GRADIENT_V of a long way", p::GRADIENT_V, 0, vec![m, 1 << 30, 0xff80_4020]),
+        ("TRIANGLE", p::TRIANGLE, 0, vec![m, m, 1 << 24, 0, 0, 1 << 24]),
+    ];
+    let time = |words: &[u32], step: usize| {
+        let mut best = Duration::MAX;
+        for _ in 0..5 {
+            let began = Instant::now();
+            let mut fence = 0;
+            for turn in 0..TURNS {
+                for part in words.chunks(step) {
+                    // Each turn is a pass of its own: in one, the device leaves out what a later draw covers.
+                    let mut part = part.to_vec();
+                    part[2] = made.large[turn as usize % 2] as u32;
+                    let (error, sent) = gpu::submit(made.context, &part);
+                    assert_eq!(error, 0, "{sent:?}");
+                    fence = sent.fence;
+                }
+            }
+            assert_eq!(gpu::wait(made.context, fence, u64::MAX).0, 0);
+            best = best.min(began.elapsed());
+        }
+        best.as_secs_f64() * 1e3 / f64::from(TURNS)
+    };
+    const TURNS: u32 = 16;
+    let mut words = Vec::new();
+    encode::begin(&mut words, made.large[0]);
+    encode::draw(&mut words, p::SOLID, 7, &[full]);
+    let solid = time(&words, words.len());
+    let million = f64::from(side) * f64::from(side) / 1e6;
+    println!("SOLID: {solid:.2} ms for all {million:.1} million pixels");
+    for (name, pipe, texture, params) in &list {
+        let mut words = Vec::new();
+        let (step, band) = one(&mut words, *pipe, *texture, params);
+        let ms = time(&words, step);
+        println!("{name}: {ms:.2} ms, {:.1} of SOLID; priced {:?}, in {} streams", ms / solid, draw::steps(*pipe).expect("known"), (side as usize * side as usize).div_ceil(band));
+    }
+}
+
+/// The same for `PAINT`, by its sources, and with a blend mode and with clips: the prices of `paint::steps`.
+#[test]
+#[ignore = "a measurement, of several seconds"]
+fn what_a_pixel_of_each_paint_takes() {
+    use abi::paint::{self, block as b, flags as f, source as s};
+    let side = std::env::var("SIDE").ok().and_then(|v| v.parse().ok()).unwrap_or(4096);
+    let made = make(side);
+    let size = side as f32;
+    let shape = |radius: f32| {
+        let mut v = [0.0f32; b::SHAPE];
+        (v[0], v[4], v[8], v[9], v[18], v[19]) = (1.0, 1.0, size, size, 1.0, 1.0);
+        v[10..18].fill(radius);
+        v.map(f32::to_bits)
+    };
+    let block = |edit: &dyn Fn(&mut Vec<u32>)| {
+        let mut v = vec![0; b::WORDS];
+        v[..b::SHAPE].copy_from_slice(&shape(40.0));
+        v[b::OPACITY] = 255;
+        v[b::COLOR] = 0x8040_2010;
+        edit(&mut v);
+        v
+    };
+    let matrix = |v: &mut Vec<u32>, m: [f32; 6]| v[b::MATRIX..b::OPACITY].copy_from_slice(&m.map(f32::to_bits));
+    let stops = |count: u32, m: [f32; 6]| block(&|v| {
+        matrix(v, m);
+        (v[b::COLOR], v[b::COUNT]) = (0, count);
+        for i in 0..count {
+            let apart = 1.0 / (count - 1) as f32;
+            v.extend([(i as f32 * apart).to_bits(), if i == 0 { 0 } else { (1.0 / apart).to_bits() }, 0x8040_2010 + i]);
+        }
+    });
+    let (k, half) = (1.0 / size, size / 2.0);
+    let level = [k, 0.0, 0.0, 0.0, 0.0, 0.0];
+    let round = [k, 0.0, -0.5, 0.0, k, -0.5];
+    let sampled = |taps: u32, scale: f32| block(&|v| {
+        matrix(v, [scale, 0.0, 0.0, 0.0, scale, 0.0]);
+        v[b::COLOR] = 0;
+        v[b::FROM..b::TAPS].copy_from_slice(&[0, 0, side, side]);
+        v[b::TAPS] = taps;
+    });
+    let blur = |count: u32| block(&|v| {
+        matrix(v, [1.0, 0.0, 0.0, 0.0, 1.0, 0.0]);
+        v[b::COLOR] = 0;
+        v[b::FROM..b::TAPS].copy_from_slice(&[0, 0, side, side]);
+        v[b::COUNT] = count;
+        let each = 65_536 / (2 * count);
+        v.extend((0..count).map(|i| if i == 0 { 65_536 - 2 * each * (count - 1) } else { each }));
+    });
+    let shadow = |radius: f32| block(&|v| {
+        matrix(v, [1.0, 0.0, -half, 0.0, 1.0, -half]);
+        v[b::FROM..b::TAPS].copy_from_slice(&[half * 0.8, half * 0.8, radius, 0.01].map(f32::to_bits));
+    });
+    let plain = || block(&|_| {});
+    let list = [
+        ("a color", s::COLOR, 0, 0, plain(), 0),
+        ("a color, multiplied", s::COLOR, paint::blend::MULTIPLY, 0, plain(), 0),
+        ("a color, by its luminosity", s::COLOR, 15, 0, plain(), 0),
+        ("a color under 1 clip", s::COLOR, 0, 0, plain(), 1),
+        ("a color under 8 clips", s::COLOR, 0, 0, plain(), 8),
+        ("linear of 2 stops", s::LINEAR, 0, 0, stops(2, level), 0),
+        ("linear of 8 stops", s::LINEAR, 0, 0, stops(8, level), 0),
+        ("linear of 64 stops", s::LINEAR, 0, 0, stops(64, level), 0),
+        ("radial of 2 stops", s::RADIAL, 0, 0, stops(2, round), 0),
+        ("conic of 2 stops", s::CONIC, 0, 0, stops(2, round), 0),
+        ("conic of 64 stops", s::CONIC, 0, 0, stops(64, round), 0),
+        ("a picture, pixel for pixel", s::PICTURE, f::NEAREST, made.texture, sampled(1, 1.0), 0),
+        ("a picture, larger", s::PICTURE, 0, made.texture, sampled(1, 0.3), 0),
+        ("a picture of 2 x 2 taps", s::PICTURE, 0, made.texture, sampled(2, 1.0), 0),
+        ("a picture of 8 x 8 taps", s::PICTURE, 0, made.texture, sampled(8, 1.0), 0),
+        ("a shadow of a box", s::SHADOW, 0, 0, shadow(0.0), 0),
+        ("a shadow of round corners", s::SHADOW, 0, 0, shadow(100.0), 0),
+        ("a blur of 2 weights", s::BLUR, 0, made.texture, blur(2), 0),
+        ("a blur of 13 weights", s::BLUR, 0, made.texture, blur(13), 0),
+        ("a blur of 33 weights, down", s::BLUR, f::DOWN, made.texture, blur(33), 0),
+    ];
+    const TURNS: u32 = 8;
+    let time = |parts: &[Vec<u32>]| {
+        let mut best = Duration::MAX;
+        for _ in 0..5 {
+            let began = Instant::now();
+            let mut fence = 0;
+            for turn in 0..TURNS {
+                for part in parts {
+                    let mut part = part.clone();
+                    part[2] = made.large[turn as usize % 2] as u32;
+                    let (error, sent) = gpu::submit(made.context, &part);
+                    assert_eq!(error, 0, "{sent:?}");
+                    fence = sent.fence;
+                }
+            }
+            assert_eq!(gpu::wait(made.context, fence, u64::MAX).0, 0);
+            best = best.min(began.elapsed());
+        }
+        best.as_secs_f64() * 1e3 / f64::from(TURNS)
+    };
+    let edge = side as i32;
+    let mut words = Vec::new();
+    encode::begin(&mut words, made.large[0]);
+    encode::draw(&mut words, p::SOLID, 7, &[[0, 0, edge, edge]]);
+    let solid = time(&[words]);
+    println!("SOLID: {solid:.2} ms");
+    for (name, source, flags, texture, block, clips) in &list {
+        let price = paint::steps(*source, *flags, block) + paint::CLIP_STEPS * *clips as u64;
+        // The box of the rectangles counts once more.
+        let rows = ((abi::limits::WORK - (1 << 21)) / (u64::from(side) * (price + 1))).min(side.into()) as usize;
+        let parts: Vec<Vec<u32>> = (0..edge).step_by(rows).map(|y| {
+            let mut words = Vec::new();
+            encode::begin(&mut words, made.large[0]);
+            if *clips > 0 { paint::encode_clips(&mut words, &vec![shape(60.0); *clips]); }
+            paint::encode(&mut words, *source, *flags, *texture, block, &[[0, y, edge, (y + rows as i32).min(edge)]]);
+            words
+        }).collect();
+        let ms = time(&parts);
+        println!("{name}: {ms:.2} ms, {:.1} of SOLID; priced {price}, in {} streams", ms / solid, parts.len());
+    }
 }

@@ -12,7 +12,7 @@ use breengel_system::gpu::{self, abi};
 use libfont::{FontError, GlyphLayout, GlyphBitmap, SubpixelBitmap, CacheStats};
 use libfont::crossings::CrossingTable;
 use libfont::outline::LineSegment;
-use crate::{color::Color, device, surface::{params, steps, Surface, Format, Box64, word}, work};
+use crate::{color::Color, device, price::Price, surface::{params, steps, Surface, Format, Box64, word}, work};
 
 #[cfg(test)]
 #[path = "ttf_font_cache_tests.rs"]
@@ -20,6 +20,8 @@ mod cache_tests;
 
 #[path = "smooth.rs"]
 pub mod smooth;
+#[path = "glyphs.rs"]
+pub mod glyphs;
 
 pub type Error = FontError;
 
@@ -27,12 +29,22 @@ pub type Error = FontError;
 /// Parsing, metrics, outline expansion and flattening remain in libfont. A clone shares the
 /// parsed file, so two glyph caches can draw one font without holding it twice.
 /// With the flag, its glyphs are slanted: italic text for a font without a face for it.
+/// It has a number for each of the two, from the one counter that all fonts are known by.
 #[derive(Clone)]
-pub struct Font(Arc<libfont::Font>, bool);
+pub struct Font(Arc<libfont::Font>, bool, [u64; 2]);
+impl libfont::path::Outlines for Font {
+    fn id(&self) -> u64 { self.2[usize::from(self.1)] }
+    fn em(&self) -> f32 { self.0.units_per_em().into() }
+    fn outline(&self, glyph: u32, path: &mut libfont::path::Path) -> Result<(), FontError> {
+        let glyph = u16::try_from(glyph).ok().filter(|&g| g < self.0.num_glyphs()).ok_or(FontError::BadGlyph)?;
+        libfont::path::Path::from_outline(&self.glyph_outline(glyph)?, path);
+        Ok(())
+    }
+}
 impl Deref for Font { type Target = libfont::Font; fn deref(&self) -> &Self::Target { &self.0 } }
 impl Font {
-    pub fn parse(bytes: &[u8]) -> Result<Self, FontError> { libfont::Font::parse(bytes).map(|f| Self(Arc::new(f), false)) }
-    pub fn slanted(&self) -> Self { Self(self.0.clone(), true) }
+    pub fn parse(bytes: &[u8]) -> Result<Self, FontError> { libfont::Font::parse(bytes).map(|f| Self(Arc::new(f), false, [(); 2].map(|()| libfont::path::next_id()))) }
+    pub fn slanted(&self) -> Self { Self(self.0.clone(), true, self.2) }
     fn glyph_outline(&self, g: u16) -> Result<libfont::outline::Outline, Error> {
         let mut outline = self.0.glyph_outline(g)?;
         if self.1 { outline.slant(self.0.units_per_em()); }
@@ -72,7 +84,7 @@ impl Font {
                 let region = if lcd { run.lcd(&segments, width, height)? } else {
                     admit(&segments, width, height)?;
                     let region = region(0, width, height)?;
-                    run.spans(&segments, width, height, &region);
+                    run.spans(&segments, width, height, &region)?;
                     region
                 };
                 let mut glyph = AtlasGlyph::at(region, width, height);
@@ -102,6 +114,8 @@ fn scratch_lock() -> Result<Held<'static, ScratchState>, Error> {
 /// Release process-local uncached glyph targets, kept shapes and crossing storage at renderer shutdown.
 pub(crate) fn retire_scratch() -> Result<(), Error> {
     *scratch_lock()? = ScratchState::new();
+    glyphs::forget();
+    crate::surface::forget_layers();
     Ok(())
 }
 
@@ -163,7 +177,7 @@ enum Draw {
 }
 
 /// One draw of a run: its target and rectangle, and its work estimate.
-struct Step { dest: Dest, rect: [i32; 4], draw: Draw, cost: u64 }
+struct Step { dest: Dest, rect: [i32; 4], draw: Draw, cost: Price }
 
 /// The coverage of one or more glyphs: draws and the crossing tables they read,
 /// planned on the CPU, then sent by `send` in submissions that each keep within half the
@@ -179,48 +193,61 @@ impl Run {
 
     /// Coverage of `segments` into the glyph-sized `region`, as the core cleared it. Each
     /// table's rows are split into draws by their actual crossings, each draw's estimate at
-    /// most half the work cap; no pixel values reach the CPU.
-    fn spans(&mut self, segments: &[LineSegment], width: usize, height: usize, region: &Region) {
-        if width == 0 || height == 0 { return; }
-        let budget = abi::limits::WORK / 2;
+    /// most half the work cap; no pixel values reach the CPU. Where so many lines cross one row that a device
+    /// takes no pixel of it, nothing is planned, and that is the answer.
+    fn spans(&mut self, segments: &[LineSegment], width: usize, height: usize, region: &Region) -> Result<(), Error> {
+        self.filled(segments, width, height, region, false)
+    }
+    /// The same by the even-odd rule, where that is asked for.
+    fn filled(&mut self, segments: &[LineSegment], width: usize, height: usize, region: &Region, even_odd: bool) -> Result<(), Error> {
+        if width == 0 || height == 0 { return Ok(()); }
+        let before = (self.tables.len(), self.steps.len());
+        let budget = Price(abi::limits::WORK / 2);
         let dest = self.dest(&region.target);
         let rows_per_table = (TABLE_BYTES / (32 + 64 * segments.len().max(1))).max(1);
         let (ox, oy) = (region.x as i32, region.y as i32);
         for row in (0..height).step_by(rows_per_table) {
             let count = rows_per_table.min(height - row);
-            let table = CrossingTable::new(segments, row, count);
+            let table = if even_odd { CrossingTable::even_odd(segments, row, count) } else { CrossingTable::new(segments, row, count) };
             // Crossings on each row: the difference of its first sub-scanline offsets.
             let offset = |i: usize| u32::from_le_bytes(table.bytes()[4 * i..4 * i + 4].try_into().unwrap()) as u64;
-            // Each pixel costs 8192 per crossing on its row plus 8192 for accumulation, and the
+            // Each pixel costs as much as a crossing, and that for each crossing on its row, and the
             // blend copies it once.
-            let pixel: Vec<u64> = (0..count).map(|r| 8192 * (1 + offset(8 * (r + 1)) - offset(8 * r)) + 1).collect();
+            let each = steps(pipeline::COVERAGE_SPANS) - 1;
+            let pixel: Vec<Price> = (0..count).map(|r| Price(each) * (1 + offset(8 * (r + 1)) - offset(8 * r)) + Price(1)).collect();
+            if pixel.iter().any(|&p| p > Price(abi::limits::PIXEL + 1)) {
+                self.tables.truncate(before.0);
+                self.steps.truncate(before.1);
+                return Err(FontError::GlyphTooExpensive);
+            }
+            let wide = width as u64;
             let draw = Draw::Spans { table: self.tables.len(), origin: [ox, oy + row as i32, width as i32, count as i32] };
             self.tables.push(table);
             let mut band = |x0: usize, x1: usize, r0: usize, r1: usize| {
                 let rect = [ox + x0 as i32, oy + (row + r0) as i32, ox + x1 as i32, oy + (row + r1) as i32];
-                let cost = (x1 - x0) as u64 * pixel[r0..r1].iter().sum::<u64>();
+                let cost = pixel[r0..r1].iter().copied().sum::<Price>() * (x1 - x0) as u64;
                 self.steps.push(Step { dest, rect, draw, cost });
             };
             let mut r0 = 0;
             while r0 < count {
-                let row_cost = width as u64 * pixel[r0];
-                if row_cost > budget {
+                if pixel[r0] * wide > budget {
                     // A row can itself exceed the budget: split its rectangle in x; the
                     // parameters keep the glyph's width, so accumulation stays exact.
-                    let columns = ((budget / pixel[r0]) as usize).max(1);
+                    let columns = ((budget.0 / pixel[r0].0) as usize).max(1);
                     for x in (0..width).step_by(columns) { band(x, (x + columns).min(width), r0, r0 + 1); }
                     r0 += 1;
                     continue;
                 }
-                let (mut r1, mut cost) = (r0, 0);
-                while r1 < count && cost + width as u64 * pixel[r1] <= budget {
-                    cost += width as u64 * pixel[r1];
+                let (mut r1, mut cost) = (r0, Price::NONE);
+                while r1 < count && cost + pixel[r1] * wide <= budget {
+                    cost += pixel[r1] * wide;
                     r1 += 1;
                 }
                 band(0, width, r0, r1);
                 r0 = r1;
             }
         }
+        Ok(())
     }
 
     /// Draw `rect` of `region`'s target in bands with an estimate of at most half the work
@@ -231,11 +258,11 @@ impl Run {
         let dest = self.dest(&region.target);
         let width = (rect[2] - rect[0]).max(1) as u64;
         let columns = ((budget / weight) as i32).max(1).min(width as i32);
-        let rows = ((budget / (weight * width)) as i32).max(1);
+        let rows = ((budget / Price::sides(weight, width).0) as i32).max(1);
         for y in (rect[1]..rect[3]).step_by(rows as usize) {
             for x in (rect[0]..rect[2]).step_by(columns as usize) {
                 let band = [x, y, (x + columns).min(rect[2]), (y + rows).min(rect[3])];
-                let cost = (band[2] - band[0]) as u64 * (band[3] - band[1]) as u64 * weight;
+                let cost = Price::sides((band[2] - band[0]) as u64, (band[3] - band[1]) as u64) * weight;
                 self.steps.push(Step { dest, rect: band, draw, cost });
             }
         }
@@ -253,7 +280,7 @@ impl Run {
         let scaled = libfont::crossings::lcd_segments(segments);
         admit(&scaled, width * 3, height)?;
         let wide = region(0, width * 3, height)?;
-        self.spans(&scaled, width * 3, height, &wide);
+        self.spans(&scaled, width * 3, height, &wide)?;
         let sample = region(0, width, height)?;
         // Padding permits the last column-class sampling rectangle to remain in bounds.
         let padded = region(1, width * 3 + 2, height)?;
@@ -263,8 +290,6 @@ impl Run {
         let at = |r: &Region| [r.x as i32, r.y as i32];
         let rect = |r: &Region, rw: i32| [r.x as i32, r.y as i32, r.x as i32 + rw, r.y as i32 + h];
         let params = |values: &[i32]| { let mut p = [0; 8]; p[..values.len()].copy_from_slice(values); p };
-        // Per-pixel weights in gpu-abi.md: solid and copy 1, nearest_scaled 8192, coverage 256
-        // plus its blend copy.
         self.banded(&packed, rect(&packed, w), 1, Draw::Solid(word(Color::BLACK)));
         let [px, py] = at(&padded);
         let [wx, wy] = at(&wide);
@@ -275,13 +300,13 @@ impl Run {
         let [mx, my] = at(&mask);
         let [kx, ky] = at(&packed);
         for channel in 0..3 {
-            self.banded(&sample, rect(&sample, w), 8192, Draw::Sampled { pipeline: pipeline::NEAREST_SCALED, color: 0,
+            self.banded(&sample, rect(&sample, w), steps(pipeline::NEAREST_SCALED), Draw::Sampled { pipeline: pipeline::NEAREST_SCALED, color: 0,
                 texture: padded.target.handle(), params: params(&[sx, sy, w, h, px + channel, py, 3 * w, h]) });
             let color = match channel { 0 => Color::rgb(0,255,255), 1 => Color::rgb(255,0,255), _ => Color::rgb(255,255,0) };
             self.banded(&mask, rect(&mask, w), 1, Draw::Solid(word(color)));
-            self.banded(&sample, rect(&sample, w), 257, Draw::Sampled { pipeline: pipeline::COVERAGE, color: 0xff000000,
+            self.banded(&sample, rect(&sample, w), steps(pipeline::COVERAGE), Draw::Sampled { pipeline: pipeline::COVERAGE, color: 0xff000000,
                 texture: mask.target.handle(), params: params(&[sx, sy, mx, my, 1]) });
-            self.banded(&packed, rect(&packed, w), 257, Draw::Sampled { pipeline: pipeline::COVERAGE, color: 0xffffffff,
+            self.banded(&packed, rect(&packed, w), steps(pipeline::COVERAGE), Draw::Sampled { pipeline: pipeline::COVERAGE, color: 0xffffffff,
                 texture: sample.target.handle(), params: params(&[kx, ky, sx, sy, 1]) });
         }
         Ok(packed)
@@ -294,7 +319,7 @@ impl Run {
         if self.steps.is_empty() { return Ok(None); }
         // What a change of target counts in the work, and the commands (docs/stream.md).
         const PASS: u64 = abi::limits::PASS + 4 * abi::limits::COMMAND;
-        let budget = abi::limits::WORK / 2;
+        let budget = Price(abi::limits::WORK / 2);
         let mut held = scratch_lock()?;
         device::with(|d| {
             let mut fence = None;
@@ -302,11 +327,11 @@ impl Run {
             let mut placed: Vec<Option<usize>> = vec![None; self.tables.len()];
             let mut start = 0;
             while start < self.steps.len() {
-                let (mut end, mut work, mut bytes, mut members) = (start, 0u64, 0usize, Vec::new());
+                let (mut end, mut work, mut bytes, mut members) = (start, Price::NONE, 0usize, Vec::new());
                 while let Some(s) = self.steps.get(end) {
                     let new = match s.draw { Draw::Spans { table, .. } if placed[table].is_none() => Some(table), _ => None };
                     let more = new.map_or(0, |t| self.tables[t].bytes().len());
-                    let cost = s.cost + PASS;
+                    let cost = s.cost + Price(PASS);
                     if end > start && (work + cost > budget || bytes + more > TABLE_BYTES) { break; }
                     if let Some(t) = new { placed[t] = Some(bytes); members.push(t); }
                     (work, bytes, end) = (work + cost, bytes + more, end + 1);
@@ -343,9 +368,7 @@ impl Run {
 }
 
 fn target(width: usize, height: usize) -> Result<Surface, Error> {
-    Surface::storage(width, height, Format::BGRX).map_err(|e| match e {
-        crate::surface::SurfaceError::Device(e) => Error::Device(e), _ => Error::Device(-abi::errno::EINVAL),
-    })
+    Surface::storage(width, height, Format::BGRX).map_err(Error::from)
 }
 fn instance(rect: [i32; 4], values: &[i32]) -> Instance {
     let mut params = [0; 16];
@@ -575,7 +598,7 @@ impl CachedFont {
                 batch.run.lcd(&segments, width, height)?
             } else {
                 let region = region(0, width, height)?;
-                batch.run.spans(&segments, width, height, &region);
+                batch.run.spans(&segments, width, height, &region)?;
                 region
             };
             let mut image = AtlasGlyph::at(region, width, height);
@@ -605,8 +628,9 @@ impl CachedFont {
             batch.run.banded(&region, [x, y, x + width as i32, y + height as i32], 1,
                 Draw::Sampled { pipeline: pipeline::COPY, color: 0, texture: packed.target.handle(),
                     params: [packed.x as i32 - x, packed.y as i32 - y, 1, 0, 0, 0, 0, 0] });
-        } else {
-            batch.run.spans(&segments, width, height, &region);
+        } else if let Err(e) = batch.run.spans(&segments, width, height, &region) {
+            self.free(page, slot);
+            return Err(e);
         }
         let mut image = AtlasGlyph::at(region, width, height);
         (image.x_offset, image.y_offset) = (x_offset, y_offset);
@@ -727,7 +751,7 @@ pub mod rasterizer {
         let mut glyph = if w == 0 || h == 0 { AtlasGlyph::empty(0) } else {
             let region = region(0, w, h)?;
             let mut run = Run::default();
-            run.spans(s, w, h, &region);
+            run.spans(s, w, h, &region)?;
             run.send()?;
             AtlasGlyph::at(region, w, h)
         };
@@ -945,7 +969,7 @@ pub fn draw_cells(fb: &mut Surface, font: &mut CachedFont, cells: &[CellGlyph],
         };
         let color = cells[images[first].1 as usize].fg;
         let mut instances = Vec::new();
-        let mut work = 0u64;
+        let mut work = Price::NONE;
         for (i, (image, index)) in images.iter().enumerate().skip(first) {
             if done[i] { continue; }
             let Some(atlas) = &image.region else { done[i] = true; continue; };
@@ -958,20 +982,20 @@ pub fn draw_cells(fb: &mut Surface, font: &mut CachedFont, cells: &[CellGlyph],
                 .intersect(&fb.clip_box());
             let visible = whole.intersect(&clip);
             if visible.is_empty() { continue; }
-            let [x0, y0, x1, y1] = visible.corners();
-            let cost = 257 * ((x1 - x0) as u64) * ((y1 - y0) as u64);
-            if cost > abi::limits::WORK / 2 {
+            let cost = Price::pixels(&visible) * steps(pipeline::COVERAGE);
+            if cost > Price(abi::limits::WORK / 2) {
                 // The scalar path bands an oversized glyph within the same budget.
                 fb.push_clip(crate::surface::Rect::new(cell.x, cell.y, cell_w as i32, cell_h as i32));
                 draw_char(fb, font, cell.ch, cell.x, cell.y, size, color);
                 fb.pop_clip();
                 continue;
             }
-            if !instances.is_empty() && work + cost > abi::limits::WORK / 2 {
-                fb.submit(|c| c.draw(pipeline::COVERAGE, word(color), page, 0, 0, &instances));
+            if !instances.is_empty() && work + cost > Price(abi::limits::WORK / 2) {
+                fb.cover(word(color), page, &instances);
                 instances.clear();
-                work = 0;
+                work = Price::NONE;
             }
+            let [x0, y0, x1, y1] = visible.corners();
             let params = [x0, y0, atlas.x as i32 + (visible.x0 - whole.x0) as i32,
                 atlas.y as i32 + (visible.y0 - whole.y0) as i32, 1];
             instances.push(instance([x0, y0, x1, y1], &params));
@@ -980,7 +1004,7 @@ pub fn draw_cells(fb: &mut Surface, font: &mut CachedFont, cells: &[CellGlyph],
             fb.mark(visible);
         }
         if !instances.is_empty() {
-            fb.submit(|c| c.draw(pipeline::COVERAGE, word(color), page, 0, 0, &instances));
+            fb.cover(word(color), page, &instances);
         }
     }
 }

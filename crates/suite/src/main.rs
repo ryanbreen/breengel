@@ -16,6 +16,7 @@ mod digest;
 mod gpu_checks;
 mod guarded;
 mod images;
+mod paints;
 mod raster;
 mod runner;
 mod stage_cases;
@@ -99,6 +100,7 @@ use pictured;
 /// The kinds, in the contract's order, with the modules that hold their cases.
 const KINDS: &[(&str, &str, &[&[Case]])] = &[
     ("raster", "shapes, blits, clipping, and alpha", &[raster::RASTER]),
+    ("paint", "gradients, pictures, clips, groups, blurs, and shadows", &[paints::PAINT]),
     ("text", "TrueType and bitmap text", &[raster::TEXT, widgets::FONTWATCH]),
     ("font-parser", "font parsing safety", &[raster::FONT_PARSER]),
     ("inflate", "inflate", &[images::INFLATE]),

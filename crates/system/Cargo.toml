@@ -5,8 +5,30 @@ edition = "2021"
 license = "MIT OR Apache-2.0"
 description = "What BreenGL asks of a system, for macOS: its graphics device, windows, events, clock, clipboard, drags, folders, and fonts"
 
+[features]
+# Keeps what goes to the device, for a test that computes it again, and refuses some of it.
+watch = []
+
 [dependencies]
 breengel-stream = { path = "../stream" }
 
 [dev-dependencies]
 libgfx-ref = { path = "../libgfx-ref" }
+libshape = { path = "../libshape" }
+libgfx = { path = "../libgfx" }
+libfont = { path = "../libfont" }
+libimg = { path = "../libimg" }
+breengel = { path = "../breengel" }
+libbui = { path = "../libbui" }
+
+[[test]]
+name = "appkit"
+harness = false
+
+[[test]]
+name = "refused"
+required-features = ["watch"]
+
+[[test]]
+name = "shut_off"
+harness = false

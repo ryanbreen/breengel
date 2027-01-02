@@ -25,7 +25,7 @@ impl Place {
     }
     fn make(&self, wanted: &Wanted) -> Result<()> {
         wanted.begin()?;
-        wanted.make(&self.0.join("program"), &self.0.join("fonts"), &|_, _| Ok(()))
+        wanted.make(&self.0.join("program"), &self.0.join("fonts"), &|_, _, _| Ok(()))
     }
     /// Every file below the folder of applications, with what is in it.
     fn files(&self) -> Vec<(String, String)> {
@@ -81,7 +81,7 @@ fn its_own_application_is_replaced_whole() {
     let files = place.files();
     let names: Vec<&str> = files.iter().map(|(name, _)| name.as_str()).collect();
     assert_eq!(names, ["The Tool.app", "The Tool.app/Contents", "The Tool.app/Contents/Info.plist", "The Tool.app/Contents/MacOS", "The Tool.app/Contents/MacOS/tool",
-        "The Tool.app/Contents/Resources", "The Tool.app/Contents/Resources/fonts", "The Tool.app/Contents/Resources/fonts/a.ttf"]);
+        "The Tool.app/Contents/Resources", "The Tool.app/Contents/Resources/LICENSE-UNICODE", "The Tool.app/Contents/Resources/fonts", "The Tool.app/Contents/Resources/fonts/a.ttf"]);
     assert_eq!(files[4].1, "newer");
 }
 
@@ -148,15 +148,15 @@ fn what_it_did_not_make_stays() {
     // Another program's, with the same identifier; then some of this command with another identifier.
     fs::create_dir_all(app.join("Contents")).unwrap();
     refused("a folder");
-    fs::write(app.join("Contents/Info.plist"), plist("tool", "x", "org.example.tool", false, false).replace(MARK, "Other")).unwrap();
+    fs::write(app.join("Contents/Info.plist"), plist("tool", "x", "org.example.tool", "").replace(MARK, "Other")).unwrap();
     refused("no mark");
-    fs::write(app.join("Contents/Info.plist"), plist("tool", "x", "org.example.other", false, false)).unwrap();
+    fs::write(app.join("Contents/Info.plist"), plist("tool", "x", "org.example.other", "")).unwrap();
     refused("another identifier");
-    fs::write(app.join("Contents/Info.plist"), plist("tool", "x", "org.example.tool", false, false).replace(MARKED, "<string>org.example.other 0.1.0")).unwrap();
+    fs::write(app.join("Contents/Info.plist"), plist("tool", "x", "org.example.tool", "").replace(MARKED, "<string>org.example.other 0.1.0")).unwrap();
     refused("a mark for another identifier");
     // A name cannot bring the mark with it.
     let name = format!("</string>\n\t<key>{MARK}</key>\n\t{MARKED}</string>\n");
-    let text = plist("tool", &name, "org.example.tool", false, false);
+    let text = plist("tool", &name, "org.example.tool", "");
     let (rest, _) = text.rsplit_once(&format!("\t<key>{MARK}")).unwrap();
     fs::write(app.join("Contents/Info.plist"), rest).unwrap();
     refused("a mark in a name");
@@ -180,16 +180,16 @@ fn whatever_fails_the_old_one_stays() {
     let before = place.files();
     let (program, fonts) = (place.0.join("program"), place.0.join("fonts"));
     let path = |name: &str| place.0.join(name).display().to_string();
-    let fine: Finish<'_> = &|_, _| Ok(());
+    let fine: Finish<'_> = &|_, _, _| Ok(());
     let fails: [(&str, Vec<String>, PathBuf, PathBuf, Finish<'_>); 7] = [
         ("no program", vec![], place.0.join("none"), fonts.clone(), fine),
         ("no fonts", vec![], program.clone(), place.0.join("none"), fine),
         ("none of the program's own", vec!["--fonts".into(), path("none")], program.clone(), fonts.clone(), fine),
         ("no icon", vec!["--icon".into(), path("none")], program.clone(), fonts.clone(), fine),
         ("a bad icon", vec!["--icon".into(), path("program")], program.clone(), fonts.clone(), fine),
-        ("no signature", vec![], program.clone(), fonts.clone(), &|_, _| Err("not signed".into())),
+        ("no signature", vec![], program.clone(), fonts.clone(), &|_, _, _| Err("not signed".into())),
         // The last step: what was made is gone when it is to be put in place.
-        ("no rename", vec![], program.clone(), fonts.clone(), &|app, _| Ok(fs::remove_dir_all(app)?)),
+        ("no rename", vec![], program.clone(), fonts.clone(), &|app, _, _| Ok(fs::remove_dir_all(app)?)),
     ];
     for (what, more, program, fonts, finish) in fails {
         let wanted = place.wanted(&more.iter().map(String::as_str).collect::<Vec<_>>());
@@ -205,7 +205,7 @@ fn what_comes_there_meanwhile_stays() {
     let place = Place::new("meanwhile");
     let mut wanted = place.wanted(&[]);
     let app = wanted.app();
-    let came = wanted.make(&place.0.join("program"), &place.0.join("fonts"), &|_, _| {
+    let came = wanted.make(&place.0.join("program"), &place.0.join("fonts"), &|_, _, _| {
         fs::create_dir(&app)?;
         Ok(fs::write(app.join("theirs"), "theirs")?)
     });
@@ -225,4 +225,35 @@ fn what_comes_there_meanwhile_stays() {
     };
     assert!(place.make(&wanted).is_err());
     assert_eq!(place.files(), theirs);
+}
+
+#[test]
+fn a_helper_goes_in_with_the_sandbox_and_before_the_rest() {
+    let place = Place::new("helper");
+    fs::write(place.0.join("reader"), "helper").unwrap();
+    let wanted = place.wanted(&["--id", "org.example.tool", "--helper", "reader"]);
+    let signed = std::cell::RefCell::new(Vec::new());
+    wanted.make(&place.0.join("program"), &place.0.join("fonts"), &|app, program, rights| {
+        let rights = rights.map(|r| fs::read_to_string(r).unwrap().matches("<key>").count());
+        signed.borrow_mut().push((app.file_name().unwrap().to_owned(), fs::read_to_string(program).unwrap(), rights));
+        Ok(())
+    }).unwrap();
+    assert_eq!(*signed.borrow(), [("reader.app".into(), "helper".into(), Some(1)), ("The Tool.app".into(), "new".into(), None)]);
+    let plist = fs::read_to_string(wanted.app().join("Contents/Helpers/reader.app/Contents/Info.plist")).unwrap();
+    assert_eq!(value(&plist, "CFBundleIdentifier"), Some("org.example.tool.reader"));
+    assert!(plist.contains("LSBackgroundOnly"));
+}
+
+#[test]
+fn what_the_system_may_hand_over() {
+    let place = Place::new("hand");
+    let of = |more: &[&str]| place.wanted(more).more();
+    assert_eq!(of(&[]), "");
+    let all = of(&["--html", "--opens", "--schemes", "http,https"]);
+    for text in ["public.html", "public.xhtml", "public.data", "<string>http</string>", "<string>https</string>"] {
+        assert_eq!(all.matches(text).count(), 1, "{text}");
+    }
+    for wrong in ["", "http,", "1x", "a b", "a<b"] {
+        assert!(Wanted::from(["tool", "--schemes", wrong].iter().map(|s| s.to_string())).is_err(), "{wrong:?}");
+    }
 }

@@ -8,7 +8,8 @@ macro_rules! names {
         #[derive(Clone, Copy, Debug, PartialEq, Eq)]
         pub enum $name { $($variant),+ }
         impl $name {
-            fn wire(self) -> &'static str { match self { $(Self::$variant => $wire),+ } }
+            /// Its name in a tree that is written down.
+            pub fn name(self) -> &'static str { match self { $(Self::$variant => $wire),+ } }
             fn parse(value: &str) -> Option<Self> { match value { $($wire => Some(Self::$variant),)+ _ => None } }
         }
     };
@@ -20,7 +21,7 @@ names!(Role {
     List => "list", Listitem => "listitem", Scrollbar => "scrollbar", ScrollThumb => "scrollthumb", Canvas => "canvas",
     Image => "image", Terminal => "terminal", Dialog => "dialog", Status => "status",
     Progressbar => "progressbar", Radio => "radio", Splitter => "splitter", Switch => "switch",
-    Tooltip => "tooltip"
+    Tooltip => "tooltip", Link => "link", Heading => "heading", Group => "group", Page => "page"
 });
 names!(Flag {
     Focused => "focused", Enabled => "enabled", Visible => "visible", Selected => "selected",
@@ -45,9 +46,9 @@ pub struct Tree { pub root: Node, pub children: Vec<Node> }
 
 impl Node {
     fn json(&self) -> Value {
-        json!({"key": self.key, "parent": self.parent, "role": self.role.wire(),
+        json!({"key": self.key, "parent": self.parent, "role": self.role.name(),
             "name": self.name, "value": self.value, "bounds": self.bounds, "clip": self.clip,
-            "flags": self.flags.iter().map(|flag| flag.wire()).collect::<Vec<_>>()})
+            "flags": self.flags.iter().map(|flag| flag.name()).collect::<Vec<_>>()})
     }
     fn parse(value: &Value) -> Result<Self, String> {
         let field = |name: &str| value.get(name).ok_or_else(|| format!("missing {name}"));

@@ -37,6 +37,10 @@ impl FocusChain {
             e.rect = rect;
         }
     }
+    /// The stop at a place, if it can have the keyboard.
+    pub fn at(&self, x: i32, y: i32) -> Option<usize> {
+        self.entries.iter().position(|e| e.enabled && e.rect.contains(x, y))
+    }
     pub fn focused(&self) -> Option<usize> {
         self.focused
     }

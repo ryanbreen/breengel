@@ -114,6 +114,19 @@ pub fn set_caret(_id: u64, _caret: abi::Rect) -> Result<(), Error> {
 /// Breenix's compositor has its own shortcuts before the windows get a key, and no menus after them.
 pub fn leave(_serial: u64) {}
 
+/// Whether the system shows a window's menus. Here the program draws them in its window.
+pub const HAS_MENUS: bool = false;
+
+/// Nothing to do: `HAS_MENUS` is false.
+pub fn set_menus(_id: u64, _menus: Vec<more::MenuList>) -> Result<(), Error> {
+    Ok(())
+}
+
+/// Nothing to do: a window's trees are in its pages (`Trees`).
+pub fn show_tree(_id: u64, _elements: Vec<more::Element>) -> Result<(), Error> {
+    Ok(())
+}
+
 /// The compositor asks a window to close, and waits for no answer.
 pub fn stay() {}
 

@@ -42,6 +42,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "breengel-example-helper"
+version = "0.1.0"
+dependencies = [
+ "breengel",
+]
+
+[[package]]
+name = "breengel-example-page"
+version = "0.1.0"
+dependencies = [
+ "breengel",
+ "libbui",
+ "libgfx",
+ "libimg",
+ "libimg-encode",
+]
+
+[[package]]
 name = "breengel-stream"
 version = "0.1.0"
 
@@ -68,8 +86,14 @@ dependencies = [
 name = "breengel-system"
 version = "0.1.0"
 dependencies = [
+ "breengel",
  "breengel-stream",
+ "libbui",
+ "libfont",
+ "libgfx",
  "libgfx-ref",
+ "libimg",
+ "libshape",
 ]
 
 [[package]]
@@ -82,7 +106,9 @@ version = "0.1.0"
 dependencies = [
  "breengel-system",
  "libgfx",
+ "libimg",
  "libjson",
+ "libshape",
 ]
 
 [[package]]
@@ -150,3 +176,10 @@ version = "0.1.0"
 [[package]]
 name = "libpixcheck"
 version = "0.1.0"
+
+[[package]]
+name = "libshape"
+version = "0.1.0"
+dependencies = [
+ "libfont",
+]

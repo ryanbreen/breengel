@@ -12,7 +12,7 @@ use super::objc::{pool, string, Id, Own, Point, Rect, Size, NIL};
 use super::queue::Queue;
 use super::runloop::{default_mode, Alarm, Watched};
 use super::ui_clock::real_now_ns as now_ns;
-use super::{desktop, gpu, menu, turns, view};
+use super::{desktop, gpu, menu, tree, turns, view};
 use crate::basic::{errno::Errno, error::Error, io::{self, PollFd}};
 
 /// The words in which windows are spoken of.
@@ -50,6 +50,8 @@ pub(super) struct Win {
     /// Where text goes in, in device pixels, for the windows of an input method.
     pub caret: abi::Rect,
     pub typing: super::keying::Typing,
+    menus: Vec<more::MenuList>,
+    pub shown_tree: tree::Shown,
     /// The last tick of the screen and the time between two, in nanoseconds.
     pub tick: u64,
     pub period: u64,
@@ -71,10 +73,12 @@ pub(super) struct App {
     pub chord: Option<(u64, Own)>,
     /// One that the program did not take, for the menus.
     passed_on: Option<Own>,
+    /// The menus that the bar should have, when they are others than it has.
+    menus: Option<Vec<more::MenuList>>,
     ending: Ending,
     /// What belonged to windows that are closed. AppKit may be inside one of their calls still, so
     /// they live until it is back in its own loop.
-    gone: Vec<Own>,
+    pub gone: Vec<Own>,
 }
 
 /// Whether the program was asked to end, and whether AppKit waits for what it decides.
@@ -163,6 +167,10 @@ extern "C" fn appkit() -> ! {
             if let Some(event) = with_app(|app| app.passed_on.take()).flatten() {
                 view::pass_on(&event);
             }
+            // Here no menu is open, which the user would see change.
+            if let Some(menus) = with_app(|app| app.menus.take()).flatten() {
+                menu::show(&menus);
+            }
             let over = over();
             // All that is there already comes in before the program goes on.
             let until = if over { msg![class!("NSDate"), "distantPast"; Id] } else { msg![class!("NSDate"), "distantFuture"; Id] };
@@ -243,6 +251,7 @@ fn start() -> Result<(), Error> {
             files: Vec::new(),
             chord: None,
             passed_on: None,
+            menus: None,
             ending: Ending::No,
             gone: Vec::new(),
         }));
@@ -253,15 +262,15 @@ fn start() -> Result<(), Error> {
 
 // ── The program's side ───────────────────────────────────────────────────────────────────────────
 
-/// The pages that a test reads a window's tree from. A Mac has none.
+/// The pages that a test reads a window's tree from. A Mac has none: its programs read `show_tree`'s elements.
 pub struct Trees;
 impl Trees {
     pub fn of(_window: &abi::Create) -> Result<Self, Error> {
         Ok(Self)
     }
-    /// How many readers the window's tree has.
+    /// How many readers the window's tree has: one, as soon as another program has asked for it.
     pub fn readers(&self) -> u64 {
-        0
+        tree::read().into()
     }
     /// The bytes of a page.
     pub fn page_len(&self) -> usize {
@@ -308,7 +317,7 @@ pub fn create(width: u32, height: u32, _buffers: u32, _tree_kib: u32) -> Result<
             id: app.ids, window, view, layer: layer.clone(), frames: Frames::new(target, (width, height)), scale,
             queue, commit: 0, pixels: 0, meta: abi::Meta::ZERO,
             ordered: false, covered: false, minimized: false, focused: false, shown: (0, 0), together: false,
-            cursor: 0, fine: false, owed: (0.0, 0.0), caret: abi::Rect::default(), typing: Default::default(), tick: 0, period: 0, link: None, frame_asked: 0,
+            cursor: 0, fine: false, owed: (0.0, 0.0), caret: abi::Rect::default(), typing: Default::default(), menus: Vec::new(), shown_tree: Default::default(), tick: 0, period: 0, link: None, frame_asked: 0,
         });
         (app.ids, app.windows.len())
     }).expect("started above");
@@ -364,8 +373,8 @@ pub fn destroy(id: u64) -> Result<u64, Error> {
         msg![gone.window.id(), "orderOut:", NIL];
         msg![gone.window.id(), "close"];
     });
-    let Win { window, view, layer, link, frames, .. } = gone;
-    with_app(|app| app.gone.extend([window, view, layer].into_iter().chain(link)));
+    let Win { window, view, layer, link, frames, shown_tree, .. } = gone;
+    with_app(|app| app.gone.extend([window, view, layer].into_iter().chain(link).chain(shown_tree.objects())));
     go_around();
     frames.all().for_each(|target| _ = gpu::resource_destroy(target));
     Ok(0)
@@ -619,6 +628,40 @@ pub fn set_fine_scroll(id: u64, fine: bool) -> Result<(), Error> {
 /// Say where text goes in, for the windows that an input method opens beside it.
 pub fn set_caret(id: u64, caret: abi::Rect) -> Result<(), Error> {
     with(id, |w| w.caret = caret)
+}
+
+/// Whether the system shows a window's menus, in a bar that is not the window's.
+pub const HAS_MENUS: bool = true;
+
+/// The window's menus. The menu bar has them while the window has the keyboard, among the items that every
+/// Mac program has (`menu`).
+pub fn set_menus(id: u64, menus: Vec<more::MenuList>) -> Result<(), Error> {
+    let view = with(id, |w| {
+        let other = w.menus != menus;
+        w.menus = menus;
+        other.then(|| w.view.clone())
+    })?;
+    if let Some(view) = view {
+        let alone = with_app(|app| app.windows.len() == 1).unwrap_or(false);
+        if alone || with(id, |w| w.focused)? {
+            show_menus(view.id());
+        }
+    }
+    Ok(())
+}
+/// The bar gets the menus of this view's window.
+pub(super) fn show_menus(view: Id) {
+    let menus = with_view(view, |w| w.menus.clone());
+    with_app(|app| app.menus = menus);
+    go_around();
+}
+
+/// What the window shows with its next frame, each element after its parent, for programs that read the screen.
+/// It is worth making only while `Trees::readers` is not 0.
+pub fn show_tree(id: u64, elements: Vec<more::Element>) -> Result<(), Error> {
+    let view = with(id, |w| w.view.clone())?;
+    pool(|| tree::show(view.id(), elements));
+    Ok(())
 }
 
 /// The program has no use for the key press of this number, which had Command held: the menus get it.

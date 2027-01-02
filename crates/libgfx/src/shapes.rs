@@ -11,6 +11,7 @@ use breengel_system::gpu::{self, abi};
 
 use crate::color::Color;
 use crate::device::{self, Table};
+use crate::price::Price;
 use crate::surface::{steps, word, Box64, Rect, Surface};
 use crate::work;
 
@@ -238,7 +239,7 @@ pub fn rounded_rows(x: i32, y: i32, w: i32, h: i32, r: i32) -> alloc::vec::Vec<[
 }
 
 /// The parts of `b` outside `hole`: at most four boxes.
-fn minus(b: Box64, hole: Box64) -> impl Iterator<Item = Box64> {
+pub(crate) fn minus(b: Box64, hole: Box64) -> impl Iterator<Item = Box64> {
     let cut = b.intersect(&hole);
     let parts = if cut.is_empty() {
         [b, Box64::EMPTY, Box64::EMPTY, Box64::EMPTY]
@@ -278,14 +279,13 @@ fn shade_boxes(fb: &mut Surface, whole: Box64, boxes: &[Box64], color: Color, al
     };
     let tile = SHADE_TILE as i64;
     let source = (level * SHADE_TILE) as u32;
-    // Coverage costs 256 steps a pixel and its blend one more (ttf_font::draw_atlas).
-    let budget = abi::limits::WORK / 2 / 257;
+    let budget = Price(abi::limits::WORK / 2 / steps(pipeline::COVERAGE));
     let mut instances: alloc::vec::Vec<Instance> = alloc::vec::Vec::new();
-    let mut area = 0u64;
+    let mut area = Price::NONE;
     let send = |fb: &mut Surface, instances: &mut alloc::vec::Vec<Instance>| {
         if !instances.is_empty() {
             work::add(instances.len() as u64);
-            fb.submit(|c| c.draw(pipeline::COVERAGE, word(color), table.texture, 0, 0, instances));
+            fb.cover(word(color), table.texture, instances);
             instances.clear();
         }
     };
@@ -297,10 +297,10 @@ fn shade_boxes(fb: &mut Surface, whole: Box64, boxes: &[Box64], color: Color, al
             let mut x0 = visible.x0;
             while x0 < visible.x1 {
                 let x1 = (x0 + tile).min(visible.x1);
-                let cell = ((x1 - x0) * (y1 - y0)) as u64;
+                let cell = Price::pixels(&Box64 { x0, y0, x1, y1 });
                 if area + cell > budget {
                     send(fb, &mut instances);
-                    area = 0;
+                    area = Price::NONE;
                 }
                 let mut params = [0u32; 16];
                 params[0] = x0 as i32 as u32;

@@ -1,0 +1,10 @@
+[package]
+name = "breengel-example-helper"
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+description = "A helper that shuts itself off, and then tries what it may no longer do"
+publish = false
+
+[dependencies]
+breengel = { path = "../breengel" }

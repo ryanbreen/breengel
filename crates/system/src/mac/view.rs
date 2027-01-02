@@ -10,8 +10,8 @@ use std::sync::OnceLock;
 
 use super::keying::{Out, Typing, NOWHERE};
 use super::objc::{pool, string, text, to_array, ClassBuilder, Id, NsRange, Own, Point, Rect, Sel, Size, NIL};
-use super::window::{ask_again, ask_to_end, catch_up, event, with_app, with_view, Answer};
-use super::{desktop, drag, keys, menu, turns};
+use super::window::{ask_again, ask_to_end, catch_up, event, show_menus, with_app, with_view, Answer};
+use super::{desktop, drag, keys, menu, tree, turns};
 use crate::shared::more;
 use crate::window_abi::{button, cursor_shape, event_kind as kind, modifier, WindowEvent, EVENT_NUM_LOCK, EVENT_REPEAT};
 
@@ -179,7 +179,7 @@ fn pointer(view: Id, from: Id, kind: u16) -> WindowEvent {
     let (x, y) = place(view, msg![from, "locationInWindow"; Point]);
     WindowEvent { x, y, time_ns: nanos(from), modifiers: keys::modifiers(flags(from)), ..event(kind) }
 }
-fn push(view: Id, event: WindowEvent) {
+pub(super) fn push(view: Id, event: WindowEvent) {
     with_view(view, |w| w.push(event));
 }
 
@@ -344,11 +344,19 @@ fn tell(view: Id, from: Id, outs: Vec<Out>) {
             }
             Out::Back => strike(view, '\u{8}', 14, 0),
             Out::Marked(text, (from, to)) => {
-                let mut marked = event(more::kind::MARKED);
-                marked.set_text(&text);
-                let end = |at: usize| at.min(marked.text_len as usize) as i32;
-                (marked.x, marked.y) = (end(from), end(to));
-                push(view, marked);
+                let (mut parts, mut rest) = (Vec::new(), text.as_str());
+                loop {
+                    let mut part = event(more::kind::MARKED_PART);
+                    part.set_text(rest);
+                    rest = &rest[part.text_len as usize..];
+                    parts.push(part);
+                    if rest.is_empty() {
+                        break;
+                    }
+                }
+                let last = parts.len() - 1;
+                (parts[last].kind, parts[last].x, parts[last].y) = (more::kind::MARKED, from as i32, to as i32);
+                with_view(view, |w| w.push_all(parts));
             }
         }
     }
@@ -589,6 +597,7 @@ extern "C" fn became_key(view: Id, _: Sel, _: Id) {
         w.focused = true;
         w.push(event(kind::FOCUS_GAINED));
     });
+    show_menus(view);
 }
 extern "C" fn resigned_key(view: Id, _: Sel, _: Id) {
     with_view(view, |w| {
@@ -680,7 +689,7 @@ extern "C" fn drag_ended(view: Id, _: Sel, _: Id, _: Point, _: usize) {
 
 // ── The classes ──────────────────────────────────────────────────────────────────────────────────
 
-extern "C" fn yes(_: Id, _: Sel) -> bool {
+pub(super) extern "C" fn yes(_: Id, _: Sel) -> bool {
     true
 }
 extern "C" fn no(_: Id, _: Sel) -> bool {
@@ -766,7 +775,7 @@ pub(super) fn class() -> Id {
             "draggingSession:sourceOperationMaskForDraggingContext:" c"Q@:@q" drag_operations;
             "draggingSession:endedAtPoint:operation:" c"v@:@{CGPoint=dd}Q" drag_ended;
         ];
-        menu::actions(class).register() as usize
+        tree::answers(menu::actions(class)).register() as usize
     }) as Id
 }
 
@@ -814,11 +823,15 @@ extern "C" fn should_terminate(_: Id, _: Sel, _: Id) -> usize {
 }
 extern "C" fn open_urls(_: Id, _: Sel, _: Id, urls: Id) {
     for url in super::objc::array(urls) {
-        let path = text(msg![url, "path"; Id]);
-        let mut rest = path.as_str();
+        let file = msg![url, "isFileURL"; bool];
+        let (kind, all) = match file {
+            true => (more::kind::OPEN, text(msg![url, "path"; Id])),
+            false => (more::kind::OPEN_ADDRESS, text(msg![url, "absoluteString"; Id])),
+        };
+        let mut rest = all.as_str();
         let mut parts = Vec::new();
         while !rest.is_empty() {
-            let mut part = event(more::kind::OPEN);
+            let mut part = event(kind);
             part.set_text(rest);
             rest = &rest[part.text_len as usize..];
             part.flags = (!rest.is_empty()).into();

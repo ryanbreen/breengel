@@ -24,7 +24,7 @@ pub struct Instance {
 pub const fn blended(pipe: u32) -> bool {
     matches!(
         pipe,
-        p::OVER | p::OVER_STRAIGHT | p::COVERAGE | p::COVERAGE_SPANS | p::BITMAP_TEXT
+        p::OVER | p::OVER_STRAIGHT | p::COVERAGE | p::COVERAGE_SPANS | p::BITMAP_TEXT | p::COVERAGE_OVER | p::SOLID_OVER
     )
 }
 pub const fn sampled(pipe: u32) -> bool {
@@ -37,32 +37,55 @@ pub const fn sampled(pipe: u32) -> bool {
             | p::OVER_STRAIGHT
             | p::COVERAGE
             | p::BITMAP_TEXT
+            | p::COVERAGE_OVER
     )
 }
+/// The steps of work of one pixel, where a pixel of `SOLID` is one: what each was measured to take, rounded up to
+/// a power of two (`crates/system/tests/costs.rs`). For `BOX_FILTER` it is a texel's, and a pixel counts as 32 of
+/// them more. For `COVERAGE_SPANS` it is a crossing's, and a pixel counts as one more.
 pub const fn steps(pipe: u32) -> Option<u64> {
     match pipe {
         p::COPY => Some(1),
-        p::COPY_SCALED | p::NEAREST_SCALED => Some(8192),
+        p::OVER | p::OVER_STRAIGHT | p::COVERAGE | p::BITMAP_TEXT | p::COVERAGE_OVER | p::SOLID_OVER => Some(2),
+        p::LINE | p::CIRCLE_FILL | p::CIRCLE_OUTLINE => Some(2),
+        p::COPY_SCALED | p::NEAREST_SCALED | p::GRADIENT_V | p::ROUNDED_RECT | p::TRIANGLE => Some(4),
         p::BOX_FILTER => Some(TEXEL),
-        p::OVER | p::OVER_STRAIGHT => Some(128),
-        p::COVERAGE | p::BITMAP_TEXT => Some(256),
-        p::CIRCLE_FILL | p::CIRCLE_OUTLINE => Some(2048),
-        p::GRADIENT_V => Some(32768),
-        p::ROUNDED_RECT | p::TRIANGLE => Some(4096),
-        p::LINE => Some(8192),
-        p::COVERAGE_SPANS => Some(8192),
+        p::COVERAGE_SPANS => Some(64),
         _ => None,
     }
 }
 /// The work of one texel that `BOX_FILTER` reads.
-const TEXEL: u64 = 512;
+const TEXEL: u64 = 4;
 /// The work of one pixel of `BOX_FILTER`, which is the mean of a part of the texture. It takes the sides of the
 /// texture's rectangle and then those of the picture that is made of it, none of which is 0.
 pub const fn box_steps([from_w, from_h, w, h]: [u32; 4]) -> u64 {
-    16384 + from_w.div_ceil(w) as u64 * from_h.div_ceil(h) as u64 * TEXEL
+    (from_w.div_ceil(w) as u64 * from_h.div_ceil(h) as u64).saturating_add(32).saturating_mul(TEXEL)
 }
 pub fn overlap(a: [u32; 4], b: [u32; 4]) -> bool {
     a[0] < b[2] && b[0] < a[2] && a[1] < b[3] && b[1] < a[3]
+}
+/// The parameters of an instance for a target that begins at `origin` in the places that they have: the places of its
+/// shape, or of the pixels whose texels they say, move with it.
+pub fn moved(pipe: u32, mut a: [u32; 16], [x, y]: [i32; 2]) -> [u32; 16] {
+    let places = match pipe {
+        // From a pixel to its texel.
+        p::COPY => {
+            (a[0], a[1]) = ((a[0] as i32).saturating_add(x) as u32, (a[1] as i32).saturating_add(y) as u32);
+            0
+        }
+        p::SOLID | p::SOLID_OVER => 0,
+        p::GRADIENT_V => {
+            a[0] = (a[0] as i32).saturating_sub(y) as u32;
+            0
+        }
+        p::LINE => 2,
+        p::TRIANGLE => 3,
+        _ => 1,
+    };
+    for at in a[..2 * places].chunks_exact_mut(2) {
+        (at[0], at[1]) = ((at[0] as i32).saturating_sub(x) as u32, (at[1] as i32).saturating_sub(y) as u32);
+    }
+    a
 }
 /// Refuse unused operands and domains before device work. Signed sizes are permitted
 /// for shapes: nonpositive sizes have the contract's empty-set meaning.
@@ -71,7 +94,8 @@ pub fn valid(pipe: u32, a: &[u32; 16], tex: Option<SourceInfo>) -> bool {
         p::COPY => 3,
         p::COPY_SCALED => 5,
         p::NEAREST_SCALED | p::BOX_FILTER => 8,
-        p::OVER | p::OVER_STRAIGHT => 4,
+        p::OVER | p::OVER_STRAIGHT | p::COVERAGE_OVER => 4,
+        p::SOLID_OVER => 0,
         p::COVERAGE => 5,
         p::COVERAGE_SPANS => 5,
         p::BITMAP_TEXT => 8,
@@ -143,7 +167,7 @@ pub fn inside(pipe: u32, rect: [i32; 4], a: &[u32; 16], tex: SourceInfo) -> bool
             let (left, top) = (texel(x0, s[0], s[2]), texel(y0, s[1], s[3]));
             within(left, top, texel(x1 - 1, s[0], s[2]) + 1 - left, texel(y1 - 1, s[1], s[3]) + 1 - top)
         }
-        p::OVER | p::OVER_STRAIGHT | p::COVERAGE => within(x0 - s[0] + s[2], y0 - s[1] + s[3], x1 - x0, y1 - y0),
+        p::OVER | p::OVER_STRAIGHT | p::COVERAGE | p::COVERAGE_OVER => within(x0 - s[0] + s[2], y0 - s[1] + s[3], x1 - x0, y1 - y0),
         _ => true,
     }
 }
@@ -394,7 +418,7 @@ mod tests {
         let plan = stream::validate(&s[..], &Resources).unwrap();
         assert_eq!(
             (plan.area, plan.estimate, plan.scratch),
-            (128, 128 * 128 + 128, [[16, 8], [0, 0]])
+            (128, 2 * 128 + 128, [[16, 8], [0, 0]])
         );
         s[HEADER + 4 + INSTANCE] = 7;
         assert_eq!(

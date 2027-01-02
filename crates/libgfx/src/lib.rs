@@ -14,9 +14,13 @@ pub use libgfx_pixel::{alpha, color};
 
 pub mod bitmap_font;
 pub mod blit;
+mod colored;
 mod device;
 pub mod font;
 pub mod diagnostics;
+pub mod matrix;
+pub mod paint;
+mod price;
 pub mod shapes;
 pub mod stage;
 pub mod surface;
@@ -24,4 +28,4 @@ pub mod symbols;
 pub mod work;
 
 pub mod ttf_font;
-pub use ttf_font::smooth;
+pub use ttf_font::{glyphs, smooth};

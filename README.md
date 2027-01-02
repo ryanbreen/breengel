@@ -4,14 +4,15 @@ BreenGL draws windows: shapes, text, pictures, and a set of widgets, all on the 
 [Breenix](https://github.com/ryanbreen/breenix), an operating system of its own, and a program made with it looks the same there and on
 macOS, to the pixel. Linux and FreeBSD are next, on Wayland.
 
-It is written in Rust with no third-party crate. It reads TrueType fonts, PNG, and BMP itself, and draws text from the outlines.
+It is written in Rust with no third-party crate. It reads fonts, PNG, and BMP itself, shapes text of any script, and draws it from
+the outlines.
 
 ## What works
 
 | | |
 | --- | --- |
 | Breenix | everything. Breenix builds from this repository ([docs/breenix.md](docs/breenix.md)) |
-| macOS on Apple silicon | windows, the menu bar, full screen, light and dark, Retina, touchpads, input methods, and the clipboard. Drags to and from other programs are written, and not tried yet |
+| macOS on Apple silicon | windows, the menu bar with a program's own menus, full screen, light and dark, Retina, touchpads, input methods, and the clipboard. Programs that read the screen get a tree of what a window shows, which a test reads as they do. VoiceOver itself, and drags to and from other programs, have not been tried yet |
 | Linux, FreeBSD | not yet. [docs/backends.md](docs/backends.md) says what each needs |
 
 ## Try it on a Mac
@@ -29,16 +30,28 @@ an application only if that has its mark and the same identifier, and only once 
 ## Write a program
 
 `crates/example` is one: a window with text, a button, a picture, a moving shape, a field, and a page to scroll. A program implements
-`breengel::app::App`, draws into a `Surface`, and describes what it shows in a tree, which is how tests read it. It has no code for any
+`breengel::app::App`, draws into a `Surface`, and describes what it shows in a tree, which is how tests and programs that read the screen, such as VoiceOver, know it. It has no code for any
 one system.
+
+`crates/example-page` is a second one: pages of text in many scripts, with links, tabs, a history, a search, and sizes of text, all in the menu
+bar, and it takes addresses from the system.
+
+```
+cargo run --release -p breengel-bundle -- breengel-example-page --name Letters --html --schemes http,https
+open target/apps/Letters.app
+```
 
 - `breengel`: windows, events, the clock, and fonts
 - `libbui`: buttons, fields, lists, menus, dialogs, and the look they share
-- `libgfx`: shapes, pictures, and text
+- `libgfx`: shapes, pictures, and text, with gradients, shadows, blurs, round clips, groups, and blend modes in `libgfx::paint`
+- `libshape`: [text of any script](docs/breengel.md#27-shaping-text-libshape), laid out without a window, from TrueType, PostScript, variable, and color fonts
 - `libimg`, `libfont`, and `libicon`: pictures, fonts, and icons
 - `bgl`: the device, as a [stream of commands](docs/stream.md)
 
 A program that has one look of its own, light or dark, says so with `breengel::look::keep`.
+
+A program that opens files from strangers can read them in a [helper that is shut off](docs/breengel.md#28-a-helper-that-is-shut-off-breengelhelper)
+from files, the network, and other programs.
 
 In a workspace of your own, set `overflow-checks = true` in the release profile, as this one does. The setting of a library's workspace does
 not count there.
@@ -49,8 +62,9 @@ not count there.
 cargo run --release -p breengel-suite
 ```
 
-This runs the 224 cases of Breenix's own suite whose answers are pixels, text, pictures, or widgets. It draws without a window and ends with a
-table. `--left-out` names the other 178, which only Breenix's window manager can answer. Every pixel is compared, and has to be equal.
+This runs 239 cases: the 224 of Breenix's own suite whose answers are pixels, text, pictures, or widgets, and 15 for gradients, shadows, blurs, and the
+rest of `libgfx::paint`, which Breenix does not have yet. It draws without a window and ends with a table. `--left-out` names the other 178, which only Breenix's window manager can answer. In the 224 every pixel has to be
+equal. In the 15 it has to be within the error that [the contract](docs/breengel.md#26-paints-glyphs-and-paths) states.
 
 `cargo test` runs the tests of each library.
 

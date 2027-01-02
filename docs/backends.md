@@ -17,9 +17,10 @@ A new system is a third crate with the same names. `crates/suite` then says whet
 | `gpu::context_create_for`, `context_destroy` | a context, which submissions are made in | a kernel context | a command queue that all contexts share | one `VkDevice` and queue, a command pool for each context |
 | `gpu::target_create`, `texture_create`, `buffer_create`, `resource_destroy` | [resources](stream.md#resources) | kernel objects | `MTLTexture`, `MTLBuffer` | `VkImage`, `VkBuffer`, and memory. Destroying waits for the last fence that uses it |
 | `gpu::upload` | pixels or bytes into a resource, in order with submissions | `IMAGE_UPLOAD` | shared memory and a blit | a staging buffer and `vkCmdCopyBufferToImage` |
-| `gpu::submit` | checks and draws [a stream](stream.md) | the kernel checks it and writes the device's commands | `stream::walk` checks it and fills instances, then one render encoder for each run of targets | the same walk, `vkCmdBeginRendering`, one pipeline for each of the 16, and instances in a storage buffer |
+| `gpu::submit` | checks and draws [a stream](stream.md) | the kernel checks it and writes the device's commands | `stream::walk` checks it and fills instances, then one render encoder for each run of targets | the same walk, `vkCmdBeginRendering`, one pipeline for each of the 18 and one for each source of `PAINT`, and instances in a storage buffer |
 | `gpu::wait` | until a fence is done, or a time | a kernel fence | `waitUntilCompleted`, or a handler | a timeline semaphore and `vkWaitSemaphores` |
 | `gpu::readback` | pixels of a target as `B, G, R, A` | a copy by the device | a blit into shared memory | `vkCmdCopyImageToBuffer` into host memory |
+| `gpu::PAINTS` | whether it takes [`PAINT`, `CLIP`, and the two pipelines that go with them](stream.md#paint-and-clip) | `false` | `true` | `true` |
 | `gpu::BLENDS_IN_ORDER` | whether [one draw may overlap itself](stream.md#order) | `false` | `true`: a tile's pixels are read in the order of the draws | `false` at first: the target is read as an input attachment, with a barrier between draws. `VK_EXT_rasterization_order_attachment_access` makes it `true`, where a driver has it |
 | `gpu::current_mode`, `modes`, `set_mode` | the screen's size and scale | the kernel's modes | the screen's. `set_mode` changes only what the program lays out for | `wl_output` |
 | `window::create`, `destroy`, `set_title`, `register`, `resize` | a window and its target | system call 414 | `NSWindow`, and a target of its own | `wl_surface` with `xdg_toplevel`. The title bar is the compositor's by `xdg-decoration`, or BreenGL's own where that is missing |
@@ -31,18 +32,24 @@ A new system is a third crate with the same names. `crates/suite` then says whet
 | `window::list` | which windows are in front, covered, or minimized | the kernel's | `NSWindow`'s | `xdg_toplevel`'s states |
 | `window::set_caret`, and the events `MARKED` and `TEXT` | text that is being composed | none yet | `NSTextInputClient` | `text-input-v3` |
 | `window::set_fine_scroll`, and `SCROLL_FINE`, `MAGNIFY`, `ROTATE` | a touchpad | none yet | `scrollWheel`, `magnifyWithEvent`, `rotateWithEvent` | `wl_pointer.axis_source`, and `pointer-gestures-v1` |
+| `window::set_menus`, `HAS_MENUS`, and the event `MENU` | [a window's menus](breengel.md#291-menus) | none: a program draws its own | `NSMenu`, joined with the menus that each program has | none: a program draws its own |
+| the events `OPEN` and `OPEN_ADDRESS` | files and addresses that the system hands over | none | `application:openURLs:`, and the bundle says which | the arguments, by the `Exec` and `MimeType` of a `.desktop` file |
 | `window::set_full_screen` | | none | the green button's own | `xdg_toplevel.set_fullscreen` |
 | `window::Trees` | the tree that a test reads a window by | shared pages | none | none |
+| `window::show_tree`, and the events `READ` and `ACT` | [the same tree for programs that read the screen](breengel.md#294-for-programs-that-read-the-screen) | none | objects of `NSAccessibilityElement` | AT-SPI, over D-Bus |
 | keys | Linux's key codes, with the text that each makes ([below](#keys-and-text)) | the compositor's layout, which sends the text again on its own | `NSEvent`, through a table of key codes, and the input context | `wl_keyboard`'s codes are these. The text comes from its XKB keymap, which BreenGL would have to read |
 | `window::leave` | a key with Command that the program did not take | nothing: the compositor has its own before the program | the menu bar gets it | nothing |
 | `clipboard::set`, `get` | text | the compositor's socket | `NSPasteboard` | `wl_data_device` and a pipe |
 | `drag::request` | drags, by the requests of [section 19.5](breengel.md#195-drags-between-windows-and-the-pointers-shape) | the compositor's socket | `NSDraggingSession` and `NSDraggingDestination` | `wl_data_device.start_drag`, with files as `text/uri-list` |
 | `fonts::display`, `mono`, `named`, `config_file` | files of fonts | `/usr/share/fonts` | the bundle's, and Core Text for a name | the program's own, and a walk of the system's folders for a name |
+| `fonts::holding`, `open` | the fonts that may show a letter, and the bytes of one | every font of `/usr/share/fonts`, those for many scripts, mathematics, and pictures first | Core Text's choice, and a mapped file | a walk of the system's folders, looking into each font |
 | `folders::places` | what a file picker offers | home folders | home folders and volumes | `user-dirs.dirs` and mounts |
 | `desktop::dark`, `keep_dark` | the user's light or dark | `appearance=` in `/etc/bwm.conf`, which Preferences writes | the effective appearance | the desktop portal's `color-scheme` |
 | `local_time` | the zone, and 12 or 24 hours | the session's zone | `localtime_r` and the user's settings | `localtime_r` |
 | `ui_clock` | one clock for frames, timers, and events | the kernel's, which a test may step | `CLOCK_UPTIME_RAW` | `CLOCK_MONOTONIC`, which the compositor's times use too |
 | `image::read_only` | whether a table is a constant of the program | the program's own ELF header | `mach_vm_region` | `/proc/self/maps`, or `kinfo_getvmmap` on FreeBSD |
+| `process::shut_off` | [no file, network, or service](breengel.md#28-a-helper-that-is-shut-off-breengelhelper) from here on, for good, and what stays open | `no_new_privs`, and a filter of system calls that lists what is allowed | the App Sandbox, which the signature asks for, `setrlimit`, and no Mach port but its own. Drivers stay open | `no_new_privs`, and a filter of system calls or Landlock on Linux. `cap_enter` on FreeBSD |
+| `process::start` | a program that gets one line and nothing else | Rust's `Command`, so also what was opened without `O_CLOEXEC` | `posix_spawn` with `POSIX_SPAWN_CLOEXEC_DEFAULT` | `posix_spawn`, or `fork`, `close_range`, and `execve` |
 | `errno`, `error`, `types`, `io`, `process`, `time`, `memory`, `counting`, `slot`, `tree_page` | small things | libbreenix's | over Rust's standard library | as macOS's. They move up to be shared when there is a second user |
 
 The program's own loop stays in charge on every system: it calls `read_events` when it has nothing to do. macOS wants the
@@ -95,8 +102,8 @@ methods.
 
 ## What differs from system to system
 
-- **A command that cannot be given equally.** There is none. All 16 pipelines give the same bytes on Metal as on the CPU reference
-  and on Breenix's drivers. Two of them need more than most graphics libraries promise: `COVERAGE_SPANS` needs single
+- **A command that cannot be given equally.** There is none. All 18 pipelines and `PAINT` give the same bytes on Metal as on the CPU reference,
+  and the first 16 on Breenix's drivers. Two of them need more than most graphics libraries promise: `COVERAGE_SPANS` needs single
   precision without fused multiplications, and blending needs to read the target in the shader, because the blending that devices
   have built in rounds as it likes.
 - **Blending in order** is the one difference that the library sees. Where it is `false`, a blended command whose rectangles

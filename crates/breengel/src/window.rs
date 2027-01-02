@@ -334,6 +334,10 @@ impl Window {
         }
         if let (Some(h), Some(tree)) = (&self.held, &self.semantic_tree) {
             let readers = self.tree_reader_count();
+            if readers != 0 && self.trees.page_len() == 0 {
+                window::show_tree(self.id, crate::spoken::elements(tree))?;
+            }
+            let readers = if self.trees.page_len() == 0 { 0 } else { readers };
             crate::tree_commit::serialize_for_commit(readers, &mut self.tree_serializations, || {
                 tree.write(self.trees.page(h.info.buffer)).map(|_| ())
             }).map_err(|_| Error::Os(Errno::EINVAL))?;
@@ -812,6 +816,28 @@ impl Window {
     /// window hears `FullScreen` when it is so.
     pub fn set_full_screen(&mut self, full: bool) -> Result<(), Error> {
         window::set_full_screen(self.id, full)
+    }
+
+    /// The window's menus, for the system's menu bar. `Menu` says what was chosen. Where
+    /// `app::Ui::has_menu_bar` is false this does nothing. The keys beside the items come to the window as
+    /// keys first, and only the app runner looks them up.
+    pub fn set_menus(&mut self, menus: &[libbui::widget::menu_bar::Menu]) -> Result<(), Error> {
+        let text = |label: &[u8]| String::from_utf8_lossy(label).into_owned();
+        let entry = |item: &libbui::widget::menu_bar::MenuItem| {
+            let keys = item.shortcut;
+            let held = [(keys.primary, abi::modifier::SUPER), (keys.shift, abi::modifier::SHIFT), (keys.alt, abi::modifier::ALT)];
+            window::more::MenuEntry {
+                id: if item.separator { 0 } else { item.action },
+                title: text(&item.label),
+                key: keys.is_some().then_some(char::from(keys.key)),
+                held: held.into_iter().filter(|(on, _)| *on).map(|(_, bit)| bit).sum(),
+                enabled: item.enabled,
+                checked: item.checked,
+            }
+        };
+        window::set_menus(self.id, menus.iter().map(|menu| window::more::MenuList {
+            title: text(menu.label), entries: menu.items.iter().map(entry).collect(),
+        }).collect())
     }
 
     /// Device pixels to the logical unit, where the window is now.

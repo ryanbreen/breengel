@@ -13,6 +13,7 @@ extern crate alloc;
 
 pub mod blend;
 pub mod draw;
+pub mod paint;
 pub mod stream;
 
 /// Refusals, as a call returns them, negated.
@@ -73,7 +74,10 @@ pub mod pipeline {
     pub const ROUNDED_RECT: u32 = 13;
     pub const GRADIENT_V: u32 = 14;
     pub const TRIANGLE: u32 = 15;
-    pub const COUNT: u32 = 16;
+    /// Coverage and rectangles of a color with alpha, which leave the target's own alpha right.
+    pub const COVERAGE_OVER: u32 = 16;
+    pub const SOLID_OVER: u32 = 17;
+    pub const COUNT: u32 = 18;
 
     /// The work of one pixel in `DRAW` and `DRAW_SAMPLED`, which take the plain pipelines.
     pub const fn steps(pipeline: u32) -> Option<u64> {
@@ -84,7 +88,7 @@ pub mod pipeline {
     }
     /// Whether it reads a texture.
     pub const fn samples(pipeline: u32) -> bool {
-        matches!(pipeline, COPY | COPY_SCALED | NEAREST_SCALED | BOX_FILTER | OVER | OVER_STRAIGHT | COVERAGE | BITMAP_TEXT)
+        matches!(pipeline, COPY | COPY_SCALED | NEAREST_SCALED | BOX_FILTER | OVER | OVER_STRAIGHT | COVERAGE | BITMAP_TEXT | COVERAGE_OVER)
     }
 }
 
@@ -107,7 +111,7 @@ pub mod limits {
     /// Steps of work in a stream, all together.
     pub const WORK: u64 = 1 << 31;
     /// Steps of work in one pixel of one instance. A device gives up on a pixel that takes it too long.
-    pub const PIXEL: u64 = 1 << 29;
+    pub const PIXEL: u64 = 1 << 22;
     /// Steps for each command, and for each of its instances, also one that draws nothing.
     pub const COMMAND: u64 = 1 << 12;
     pub const INSTANCE: u64 = 1 << 8;

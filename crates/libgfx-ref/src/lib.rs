@@ -19,6 +19,7 @@ pub mod diagnostics;
 pub mod font;
 pub mod framebuf;
 pub mod math;
+pub mod paint;
 pub mod shapes;
 pub mod stage;
 pub mod ttf_font;

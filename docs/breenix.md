@@ -24,7 +24,7 @@ Breenix's top folder with `--manifest-path`.
 The kernel checks a program's drawing commands with the files of `crates/stream`. They are a module of its crate `gpu-abi`, and not a crate
 that it depends on, so the kernel gets no new dependency. For that reason a file in `crates/stream/src` names the others with `super::`, and never
 with `crate::`, and it uses nothing outside `core` and `alloc`. What only Breenix has stays in `gpu-abi`: its system calls, the command with which its
-tests time the device, and its smaller limits, which it says through `Resolver`. The kernel's translator for VirGL takes the copies of a blended draw from
+tests time the device, and its smaller limits, which it says through `stream::Rules`. The kernel's translator for VirGL takes the copies of a blended draw from
 `blend::Group`, as the check counts them, so what is counted is what is done.
 
 ## A change here that Breenix needs
@@ -44,6 +44,15 @@ its clipboard. The libraries' own tests run here.
 
 Nothing for each command: `breenix/system` passes the kernel's calls on with `pub use`, so a command stream goes from the library to the kernel
 with no allocation and no copy between. `breenix/system/tests/agreement.rs` holds the numbers of events and of a window's state to the kernel's.
+
+## What its kernel does not have yet
+
+`PAINT`, `CLIP`, and the pipelines `COVERAGE_OVER` and `SOLID_OVER` of [stream.md](stream.md). The shared check refuses the two commands, and a pipeline from
+`Rules::PIPELINES` on, unless the system's `stream::Rules` say that it has them (`Rules::PAINTS`). Until Breenix's do, `gpu::PAINTS` is `false` there, and
+what [section 26](breengel.md#26-paints-glyphs-and-paths) adds is not drawn. Nothing that Breenix's programs draw today needs them. `breenix/system` takes
+the numbers of these commands from `crates/stream`, by way of the link `breengel`.
+
+`Rules::PIXEL` counts in the steps of `draw::steps`, as every limit does. It cannot be more than `limits::PIXEL`: a kernel whose limit is does not build.
 
 ## Gus Kit
 

@@ -3,6 +3,7 @@
 #[macro_use]
 pub(crate) mod objc;
 pub mod clipboard;
+mod confine;
 pub mod desktop;
 pub mod drag;
 pub mod folders;
@@ -16,7 +17,12 @@ pub mod local_time;
 mod menu;
 mod queue;
 mod runloop;
+mod tree;
 mod turns;
+mod spawn;
 pub mod ui_clock;
 mod view;
 pub mod window;
+
+pub use confine::shut_off;
+pub use spawn::{start, Child};

@@ -23,6 +23,8 @@ use abi::{errno::*, format, kind, pipeline, Mode, Modes, Present, Submit, Upload
 
 /// Whether draws that lie over each other may share a command: this device blends them in order.
 pub const BLENDS_IN_ORDER: bool = true;
+/// Whether it has `PAINT`, `CLIP`, and the pipelines for colors with alpha (`abi::paint`).
+pub const PAINTS: bool = true;
 
 #[link(name = "Metal", kind = "framework")]
 unsafe extern "C" {
@@ -96,10 +98,27 @@ struct Chunk {
 // SAFETY: as for `Buffer`.
 unsafe impl Send for Chunk {}
 
+/// What is compiled: a pipeline of the catalog, or `PAINT` for one source, with or without a blend mode and a
+/// hole, and either of them with or without clips.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct Kind {
+    pipeline: u32,
+    moded: bool,
+    holed: bool,
+    clipped: bool,
+}
+/// Above the catalog's numbers: `PAINT` with the source that is added.
+const PAINT: u32 = 1 << 8;
+/// Some words of `Gpu::words`.
+type Span = (usize, usize);
+
 /// Rectangles in a row that one call draws.
 #[derive(Clone, Copy, PartialEq)]
 struct Run {
-    pipeline: u32,
+    kind: Kind,
+    /// The block of a `PAINT`, and the clips with their count before them.
+    block: Span,
+    clips: Span,
     texture: u64,
     buffer: u64,
     chunk: usize,
@@ -122,10 +141,11 @@ struct Encoder {
     encoder: Own,
     target: u64,
     format: u32,
-    pipeline: Option<u32>,
+    kind: Option<Kind>,
     texture: u64,
     buffer: u64,
     chunk: Option<usize>,
+    clips: Option<Span>,
 }
 
 /// A command buffer that is being filled.
@@ -147,7 +167,7 @@ struct Flying {
     chunks: Vec<Chunk>,
 }
 
-const PIPELINES: [(u32, &str); 16] = [
+const PIPELINES: [(u32, &str); pipeline::COUNT as usize] = [
     (pipeline::SOLID, "solid"),
     (pipeline::COPY, "copy"),
     (pipeline::COPY_SCALED, "copy_scaled"),
@@ -164,13 +184,36 @@ const PIPELINES: [(u32, &str); 16] = [
     (pipeline::ROUNDED_RECT, "rounded_rect"),
     (pipeline::GRADIENT_V, "gradient_v"),
     (pipeline::TRIANGLE, "triangle"),
+    (pipeline::COVERAGE_OVER, "coverage_over"),
+    (pipeline::SOLID_OVER, "solid_over"),
 ];
+fn plain(pipeline: u32) -> Kind {
+    Kind { pipeline, moded: false, holed: false, clipped: false }
+}
 
-/// Compile `pipeline` for targets of `format`.
-fn make_state(device: &Own, library: &Own, pipeline: u32, format: u32) -> Result<Own, i64> {
-    let (_, name) = PIPELINES.iter().find(|(known, _)| *known == pipeline).ok_or(-EINVAL)?;
-    let function = |name: &str| Own::given(msg![library.id(), "newFunctionWithName:", string(name); Id]).ok_or(-EIO);
-    let (vertex, fragment) = (function("quad_corner")?, function(name)?);
+/// Compile `kind` for targets of `format`.
+fn make_state(device: &Own, library: &Own, kind: Kind, format: u32) -> Result<Own, i64> {
+    let name = match PIPELINES.iter().find(|(known, _)| *known == kind.pipeline) {
+        Some((_, name)) => name,
+        None if kind.pipeline >= PAINT => "paint",
+        None => return Err(-EINVAL),
+    };
+    let values = Own::given(msg![class!("MTLFunctionConstantValues"), "new"; Id]).ok_or(-ENOMEM)?;
+    // MTLDataTypeBool and MTLDataTypeUInt.
+    const BOOL: usize = 53;
+    const UINT: usize = 33;
+    let origin = kind.pipeline.saturating_sub(PAINT);
+    for (at, flag) in [(0usize, &kind.clipped), (2, &kind.moded), (3, &kind.holed)] {
+        msg![values.id(), "setConstantValue:type:atIndex:", &raw const *flag, BOOL, at];
+    }
+    msg![values.id(), "setConstantValue:type:atIndex:", &raw const origin, UINT, 1usize];
+    let vertex = Own::given(msg![library.id(), "newFunctionWithName:", string("quad_corner"); Id]).ok_or(-EIO)?;
+    let mut error = NIL;
+    let fragment = msg![library.id(), "newFunctionWithName:constantValues:error:", string(name), values.id(), &raw mut error; Id];
+    let Some(fragment) = Own::given(fragment) else {
+        eprintln!("BreenGL's pipeline {name}: {}", text(msg![error, "localizedDescription"; Id]));
+        return Err(-EIO);
+    };
     let wanted = Own::given(msg![class!("MTLRenderPipelineDescriptor"), "new"; Id]).ok_or(-ENOMEM)?;
     msg![wanted.id(), "setVertexFunction:", vertex.id()];
     msg![wanted.id(), "setFragmentFunction:", fragment.id()];
@@ -188,7 +231,7 @@ struct Metal {
     device: Own,
     queue: Own,
     library: Own,
-    states: HashMap<(u32, u32), Own>,
+    states: HashMap<(Kind, u32), Own>,
     batch: Option<Batch>,
     flying: VecDeque<Flying>,
     spare: Vec<Chunk>,
@@ -205,6 +248,8 @@ struct Gpu {
     fences: u64,
     done: u64,
     steps: Vec<Step>,
+    /// The blocks and clips of the stream that is being drawn.
+    words: Vec<u32>,
     work: Counters,
 }
 
@@ -259,6 +304,7 @@ fn gpu() -> Lock {
         fences: 0,
         done: 0,
         steps: Vec::new(),
+        words: Vec::new(),
         work: Counters::default(),
     });
     Lock(held)
@@ -288,8 +334,9 @@ impl Metal {
             let (shared, source) = (device.clone(), library.clone());
             let aside = std::thread::Builder::new().name("breengel-pipelines".into());
             let _ = aside.spawn(move || pool(|| {
-                for (pipeline, _) in PIPELINES {
-                    let _ = make_state(&shared, &source, pipeline, format::B8G8R8A8);
+                let paints = (0..abi::paint::source::COUNT).map(|source| PAINT + source);
+                for pipeline in PIPELINES.iter().map(|(pipeline, _)| *pipeline).chain(paints) {
+                    let _ = make_state(&shared, &source, plain(pipeline), format::B8G8R8A8);
                 }
             }));
             let queue = Own::given(msg![device.id(), "newCommandQueue"; Id]).ok_or(-ENOMEM)?;
@@ -306,13 +353,13 @@ impl Metal {
         })
     }
 
-    fn state(&mut self, pipeline: u32, format: u32) -> Result<Id, i64> {
-        if let Some(state) = self.states.get(&(pipeline, format)) {
+    fn state(&mut self, kind: Kind, format: u32) -> Result<Id, i64> {
+        if let Some(state) = self.states.get(&(kind, format)) {
             return Ok(state.id());
         }
-        let state = make_state(&self.device, &self.library, pipeline, format)?;
+        let state = make_state(&self.device, &self.library, kind, format)?;
         let id = state.id();
-        self.states.insert((pipeline, format), state);
+        self.states.insert((kind, format), state);
         Ok(id)
     }
 
@@ -513,7 +560,7 @@ impl Gpu {
             let encoder = metal.pass(image.texture.id(), clear)?;
             let size = [image.width as f32, image.height as f32];
             msg![encoder.id(), "setVertexBytes:length:atIndex:", size.as_ptr(), 8usize, 1usize];
-            metal.batch()?.encoder = Some(Encoder { encoder, target, format: image.format, pipeline: None, texture: 0, buffer: 0, chunk: None });
+            metal.batch()?.encoder = Some(Encoder { encoder, target, format: image.format, kind: None, texture: 0, buffer: 0, chunk: None, clips: None });
         }
         Ok(metal.batch()?.encoder.as_mut().expect("made above"))
     }
@@ -522,7 +569,7 @@ impl Gpu {
         let texture = if run.texture == 0 { NIL } else { self.ready(run.texture)? };
         let fence = self.fences;
         let format = self.drawing(target, None)?.format;
-        let state = self.metal.as_mut().ok_or(-ESTALE)?.state(run.pipeline, format)?;
+        let state = self.metal.as_mut().ok_or(-ESTALE)?.state(run.kind, format)?;
         let data = match self.resources.get_mut(&run.buffer) {
             Some(Resource::Buffer(buffer)) => {
                 buffer.used = fence;
@@ -534,7 +581,7 @@ impl Gpu {
         let chunk = batch.chunks[run.chunk].buffer.id();
         let open = batch.encoder.as_mut().expect("made by `drawing`");
         let encoder = open.encoder.id();
-        if open.pipeline.replace(run.pipeline) != Some(run.pipeline) {
+        if open.kind.replace(run.kind) != Some(run.kind) {
             msg![encoder, "setRenderPipelineState:", state];
             open.buffer = 0;
         }
@@ -545,7 +592,18 @@ impl Gpu {
         if run.texture != 0 && core::mem::replace(&mut open.texture, run.texture) != run.texture {
             msg![encoder, "setFragmentTexture:atIndex:", texture, 0usize];
         }
-        if run.pipeline == pipeline::TRIANGLE {
+        // At most 4 KB, which Metal copies.
+        let give = |span: Span, at: usize| {
+            let words = &self.words[span.0..span.1];
+            msg![encoder, "setFragmentBytes:length:atIndex:", words.as_ptr(), size_of_val(words), at];
+        };
+        if run.kind.pipeline >= PAINT {
+            give(run.block, 1);
+        }
+        if run.kind.clipped && open.clips.replace(run.clips) != Some(run.clips) {
+            give(run.clips, 2);
+        }
+        if run.kind.pipeline == pipeline::TRIANGLE {
             msg![encoder, "setFragmentBuffer:offset:atIndex:", chunk, 0usize, 0usize];
         } else if run.buffer != 0 && core::mem::replace(&mut open.buffer, run.buffer) != run.buffer {
             msg![encoder, "setFragmentBuffer:offset:atIndex:", data, 0usize, 0usize];
@@ -593,12 +651,18 @@ impl Gpu {
         self.metal(context).map_err(failed)?;
         let mut steps = core::mem::take(&mut self.steps);
         steps.clear();
+        let mut held = core::mem::take(&mut self.words);
+        held.clear();
         let metal = self.metal.as_mut().expect("seen above");
         metal.batch().map_err(failed)?;
-        let mut writer = Writer { metal, steps: &mut steps, work: 0, failed: false };
+        let mut writer = Writer { metal, steps: &mut steps, words: &mut held, block: (0, 0), clips: (0, 0), work: 0, failed: false };
         let before = writer.mark();
         let walked = abi::stream::walk(words, &Names(&self.resources), Blending::InOrder, &mut writer);
         let out_of_memory = writer.failed;
+        if walked.is_err() || out_of_memory {
+            writer.rewind(before);
+        }
+        self.words = held;
         match walked {
             Ok(plan) if !out_of_memory => {
                 let work = &mut self.work;
@@ -609,7 +673,6 @@ impl Gpu {
                 work.work_estimate += plan.estimate;
             }
             walked => {
-                writer.rewind(before);
                 self.steps = steps;
                 let refusal = walked.err().unwrap_or(none);
                 let error = match refusal.error {
@@ -622,6 +685,10 @@ impl Gpu {
             }
         }
         self.fences += 1;
+        // An encoder that is still open has the clips of the stream before.
+        if let Some(open) = self.metal.as_mut().and_then(|m| m.batch.as_mut()).and_then(|b| b.encoder.as_mut()) {
+            open.clips = None;
+        }
         let mut target = 0;
         let mut result = Ok(());
         for Step { op, work } in steps.drain(..) {
@@ -744,6 +811,10 @@ impl Resolver for Names<'_> {
 struct Writer<'a> {
     metal: &'a mut Metal,
     steps: &'a mut Vec<Step>,
+    words: &'a mut Vec<u32>,
+    /// The last `PAINT`'s block and the clips that hold, where there are any.
+    block: Span,
+    clips: Span,
     /// The work of what comes next.
     work: u64,
     failed: bool,
@@ -760,6 +831,55 @@ impl Writer<'_> {
         let batch = self.batch();
         batch.chunks.truncate(chunks);
         batch.filled = filled;
+    }
+    /// Whether `rect` meets what the clips cut, or None where nothing of it is left.
+    fn cut(&self, rect: [u32; 4]) -> Option<bool> {
+        let shapes = self.words[self.clips.0..self.clips.1].get(1..).unwrap_or(&[]);
+        let mut cut = false;
+        for shape in shapes.chunks_exact(abi::paint::block::SHAPE) {
+            match against(shape, rect) {
+                None => return None,
+                Some(one) => cut |= one,
+            }
+        }
+        Some(cut)
+    }
+    fn keep(&mut self, words: &[u32]) -> Span {
+        let first = self.words.len();
+        self.words.extend_from_slice(words);
+        (first, self.words.len())
+    }
+
+    /// Put an instance where the device reads it, and into the run before it where that can have it.
+    fn add(&mut self, kind: Kind, block: Span, [texture, buffer]: [u64; 2], rect: [u32; 4], color: u32, params: [u32; 8], edges: Option<[i64; 9]>) {
+        let Some(clipped) = self.cut(rect) else { return };
+        let (kind, clips) = (Kind { clipped, ..kind }, if clipped { self.clips } else { (0, 0) });
+        // A triangle's edges are nine whole numbers, in the room of the two instances before its own: the
+        // device reads both from one chunk.
+        const EDGES: usize = 2;
+        let before = if edges.is_some() { EDGES } else { 0 };
+        let Some((chunk, first, at)) = self.room(before + 1) else { return };
+        let mut table = 0;
+        if let Some(edges) = edges {
+            // SAFETY: 72 bytes in the room of 96, aligned to 16.
+            unsafe { at.cast::<[i64; 9]>().write(edges) };
+            table = (first * INSTANCE / 8) as u32;
+        }
+        let first = first + before;
+        // SAFETY: in the room just made, aligned as the start of the memory is, which the device does not
+        // read before this stream is encoded.
+        unsafe { at.add(before).write(Instance { rect: rect.map(|v| v as u16), color, table, params }) };
+        let work = self.work;
+        let new = Run { kind, block, clips, texture, buffer, chunk, first, count: 1 };
+        if let Some(Step { op: Op::Draw(run), work: sum }) = self.steps.last_mut() {
+            if (Run { first: run.first + run.count, count: 1, ..*run }) == new && *sum + work <= SEND_WORK {
+                run.count += 1;
+                *sum += work;
+                self.work = 0;
+                return;
+            }
+        }
+        self.push(Op::Draw(new));
     }
     fn push(&mut self, op: Op) {
         let work = core::mem::take(&mut self.work);
@@ -796,7 +916,22 @@ impl Sink for Writer<'_> {
         self.work = steps;
     }
     fn target(&mut self, target: u64) {
+        self.clips = (0, 0);
         self.push(Op::Target(target));
+    }
+    fn clips(&mut self, shapes: &[u32]) {
+        let count = shapes.len() / abi::paint::block::SHAPE;
+        self.words.push(count as u32);
+        let (first, last) = self.keep(shapes);
+        self.clips = (first - 1, last);
+    }
+    fn paint(&mut self, source: u32, flags: u32, texture: u64, block: &[u32], rect: [u32; 4]) {
+        use abi::paint::flags as f;
+        if self.words[self.block.0..self.block.1] != *block {
+            self.block = self.keep(block);
+        }
+        let kind = Kind { pipeline: PAINT + source, moded: flags & f::BLEND != 0, holed: flags & f::HOLE != 0, clipped: false };
+        self.add(kind, self.block, [texture, 0], rect, flags, [0; 8], None);
     }
     fn clear(&mut self, color: u32, rect: Option<[u32; 4]>) {
         match rect {
@@ -812,37 +947,41 @@ impl Sink for Writer<'_> {
             },
             _ => None,
         };
-        // A triangle's edges are nine whole numbers, in the room of the two instances before its own: the
-        // device reads both from one chunk.
-        const EDGES: usize = 2;
-        let before = if edges.is_some() { EDGES } else { 0 };
-        let Some((chunk, first, at)) = self.room(before + 1) else { return };
-        let mut table = 0;
-        if let Some(edges) = edges {
-            // SAFETY: 72 bytes in the room of 96, aligned to 16.
-            unsafe { at.cast::<[i64; 9]>().write(edges) };
-            table = (first * INSTANCE / 8) as u32;
-        }
-        let params = core::array::from_fn(|i| params[i]);
-        let first = first + before;
-        // SAFETY: in the room just made, aligned as the start of the memory is, which the device does not
-        // read before this stream is encoded.
-        unsafe { at.add(before).write(Instance { rect: rect.map(|v| v as u16), color, table, params }) };
-        let work = self.work;
-        if let Some(Step { op: Op::Draw(run), work: sum }) = self.steps.last_mut() {
-            let same = (run.pipeline, run.texture, run.buffer, run.chunk, run.first + run.count) == (pipeline, texture, buffer, chunk, first);
-            if same && *sum + work <= SEND_WORK {
-                run.count += 1;
-                *sum += work;
-                self.work = 0;
-                return;
-            }
-        }
-        self.push(Op::Draw(Run { pipeline, texture, buffer, chunk, first, count: 1 }));
+        self.add(plain(pipeline), (0, 0), [texture, buffer], rect, color, core::array::from_fn(|i| params[i]), edges);
     }
     fn copy(&mut self, source: u64, destination: u64, rect: [u32; 6], staged: bool) {
         self.push(Op::Copy { source, destination, rect, staged });
     }
+}
+
+/// Whether `rect` meets an edge or a corner of a clip, or None where all of it is outside. A turned clip may meet
+/// any.
+fn against(shape: &[u32], rect: [u32; 4]) -> Option<bool> {
+    let v = |i: usize| f32::from_bits(shape[i]);
+    if v(1) != 0.0 || v(3) != 0.0 || v(0) <= 0.0 || v(4) <= 0.0 {
+        return Some(true);
+    }
+    let r = rect.map(|v| v as f32);
+    // The rectangle in the clip's space, and a pixel there.
+    let (x0, y0, x1, y1) = (v(0) * r[0] + v(2), v(4) * r[1] + v(5), v(0) * r[2] + v(2), v(4) * r[3] + v(5));
+    let (px, py) = (1.0 / v(18) + v(0), 1.0 / v(19) + v(4));
+    let (left, top, right, bottom) = (v(6), v(7), v(8), v(9));
+    if x1 + px < left || x0 - px > right || y1 + py < top || y0 - py > bottom {
+        return None;
+    }
+    if x0 - px < left || x1 + px > right || y0 - py < top || y1 + py > bottom {
+        // At an edge that lies between two pixels nothing is cut, and this may still be one.
+        let whole = |edge: f32, k: usize, o: usize| { let p = (edge - v(o)) / v(k); p == p.round() && p.abs() < 65_536.0 };
+        let aligned = whole(left, 0, 2) && whole(right, 0, 2) && whole(top, 4, 5) && whole(bottom, 4, 5)
+            && v(18) * v(0) == 1.0 && v(19) * v(4) == 1.0;
+        if !aligned || x0 < left || x1 > right || y0 < top || y1 > bottom {
+            return Some(true);
+        }
+    }
+    // A corner without a radius is the box's own.
+    let corner = |at: usize, x: bool, y: bool| v(at) > 0.0 && v(at + 1) > 0.0 && x && y;
+    Some(corner(10, x0 < left + v(10) + px, y0 < top + v(11) + py) || corner(12, x1 > right - v(12) - px, y0 < top + v(13) + py)
+        || corner(14, x1 > right - v(14) - px, y1 > bottom - v(15) - py) || corner(16, x0 < left + v(16) + px, y1 > bottom - v(17) - py))
 }
 
 /// A triangle's edges, turned so that its inside is positive: a, b, and c of each, where a pixel (x, y)
@@ -902,12 +1041,17 @@ fn image_create(kind: u32, format: u32, width: u32, height: u32) -> Result<u64, 
     if !side.contains(&width) || !side.contains(&height) || format::bytes(format) == 0 || (kind == kind::TARGET && format == format::R8) {
         return Err(-EINVAL);
     }
+    #[cfg(feature = "watch")]
+    watch::refused()?;
     let mut gpu = gpu();
     if gpu.metal.is_none() {
         gpu.metal = Some(Metal::new()?);
     }
     let texture = pool(|| gpu.metal.as_ref().expect("made above").texture(format, width, height))?;
-    Ok(gpu.insert(Resource::Image(Image { texture, kind, format, width, height, fresh: true })))
+    let handle = gpu.insert(Resource::Image(Image { texture, kind, format, width, height, fresh: true }));
+    #[cfg(feature = "watch")]
+    watch::note(|| watch::Sent::Image { handle, target: kind == kind::TARGET, format, width, height });
+    Ok(handle)
 }
 
 /// A target, which draws go into, all zeros.
@@ -925,12 +1069,17 @@ pub fn buffer_create(size: u64) -> Result<u64, i64> {
     if size == 0 || size > abi::limits::BUFFER_BYTES {
         return Err(-EINVAL);
     }
+    #[cfg(feature = "watch")]
+    watch::refused()?;
     let mut gpu = gpu();
     if gpu.metal.is_none() {
         gpu.metal = Some(Metal::new()?);
     }
     let (buffer, bytes) = pool(|| gpu.metal.as_ref().expect("made above").shared(size as usize))?;
-    Ok(gpu.insert(Resource::Buffer(Buffer { buffer, bytes, size, used: 0 })))
+    let handle = gpu.insert(Resource::Buffer(Buffer { buffer, bytes, size, used: 0 }));
+    #[cfg(feature = "watch")]
+    watch::note(|| watch::Sent::Buffer { handle, size });
+    Ok(handle)
 }
 
 /// Let go of a resource. The device keeps what it still needs of it.
@@ -948,6 +1097,8 @@ pub fn resource_destroy(handle: u64) -> i64 {
             Some(Resource::Buffer(buffer)) => buffer.size,
             None => return -EINVAL,
         };
+        #[cfg(feature = "watch")]
+        watch::note(|| watch::Sent::Gone(handle));
         // The open command buffer may be what keeps it.
         gpu.keep(bytes);
         0
@@ -963,8 +1114,16 @@ fn image_bytes(image: &Image) -> u64 {
 /// content.
 pub fn upload(context: u64, resource: u64, rect: [u32; 4], pixels: &[u8], stride: u32, source: u32, purpose: u32) -> (i64, Upload) {
     let result = pool(|| {
+        #[cfg(feature = "watch")]
+        watch::refused()?;
         let mut gpu = gpu();
         gpu.upload(context, resource, rect, pixels, stride as usize, source)?;
+        #[cfg(feature = "watch")]
+        watch::note(|| {
+            let row = (rect[2] * abi::upload_source::bytes(source)) as usize;
+            let pixels = pixels.chunks(stride as usize).take(rect[3] as usize).flat_map(|r| &r[..row]).copied().collect();
+            watch::Sent::Upload { resource, rect, pixels, source }
+        });
         let bytes = u64::from(rect[2]) * u64::from(rect[3]) * u64::from(abi::upload_source::bytes(source));
         if purpose == abi::purpose::FIXTURE { gpu.work.uploads_fixture += bytes } else { gpu.work.uploads_image += bytes }
         Ok(())
@@ -1053,10 +1212,62 @@ impl Gpu {
     }
 }
 
+/// All that went to the device, in its order, for a test that computes the same again, and a device that refuses some of it.
+#[cfg(feature = "watch")]
+pub mod watch {
+    use std::sync::Mutex;
+
+    pub enum Sent {
+        Image { handle: u64, target: bool, format: u32, width: u32, height: u32 },
+        Buffer { handle: u64, size: u64 },
+        /// Rows without anything between them.
+        Upload { resource: u64, rect: [u32; 4], pixels: Vec<u8>, source: u32 },
+        Stream(Vec<u32>),
+        Gone(u64),
+    }
+    static ALL: Mutex<Option<Vec<Sent>>> = Mutex::new(None);
+    /// The requests so far, which of them is the first to be refused, how many are, and with what.
+    static REFUSED: Mutex<(u64, u64, u64, i64)> = Mutex::new((0, u64::MAX, 0, 0));
+
+    /// Count the requests for images, buffers, uploads, and streams from here on, and refuse `count` of them from
+    /// the one with the number `first`.
+    pub fn refuse(first: u64, count: u64, error: i64) {
+        *REFUSED.lock().unwrap() = (0, first, count, error);
+    }
+    /// How many requests came since.
+    pub fn asked() -> u64 {
+        REFUSED.lock().unwrap().0
+    }
+    pub(super) fn refused() -> Result<(), i64> {
+        let mut all = REFUSED.lock().unwrap();
+        let (number, first, count, error) = *all;
+        all.0 += 1;
+        if number >= first && number - first < count { Err(error) } else { Ok(()) }
+    }
+
+    pub(super) fn note(what: impl FnOnce() -> Sent) {
+        if let Some(all) = &mut *ALL.lock().unwrap() {
+            all.push(what());
+        }
+    }
+    /// What came since the last time. It begins with the first call.
+    pub fn take() -> Vec<Sent> {
+        ALL.lock().unwrap().replace(Vec::new()).unwrap_or_default()
+    }
+}
+
 /// Check `stream` and draw it. A refusal names the command and the reason, and draws nothing.
 pub fn submit(context: u64, stream: &[u32]) -> (i64, Submit) {
+    #[cfg(feature = "watch")]
+    if let Err(error) = watch::refused() {
+        return (error, Submit::default());
+    }
     match pool(|| gpu().submit(context, stream)) {
-        Ok(fence) => (0, Submit { fence, ..Submit::default() }),
+        Ok(fence) => {
+            #[cfg(feature = "watch")]
+            watch::note(|| watch::Sent::Stream(stream.to_vec()));
+            (0, Submit { fence, ..Submit::default() })
+        }
         Err((error, refusal)) => (error, Submit { fence: 0, error_index: refusal.index, error: refusal.error }),
     }
 }

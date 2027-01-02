@@ -8,8 +8,10 @@ mod basic;
 pub mod input;
 mod shared {
     pub mod counting;
+    pub mod font_file;
     pub mod memory;
     pub mod more;
+    pub mod open;
     pub mod slot;
     pub mod tree_page;
 }

@@ -91,6 +91,13 @@ impl Crossings {
 pub struct CrossingTable { bytes: Vec<u8>, entries: usize }
 impl CrossingTable {
     pub fn new(segments: &[LineSegment], first_row: usize, rows: usize) -> Self {
+        Self::by(segments, first_row, rows, false)
+    }
+    /// The same for the even-odd rule: every other crossing ends what the last one began, whichever way it goes.
+    pub fn even_odd(segments: &[LineSegment], first_row: usize, rows: usize) -> Self {
+        Self::by(segments, first_row, rows, true)
+    }
+    fn by(segments: &[LineSegment], first_row: usize, rows: usize, even_odd: bool) -> Self {
         let scans = rows * 8;
         let mut offsets = Vec::with_capacity(scans + 1);
         let mut entries = Vec::new();
@@ -99,9 +106,10 @@ impl CrossingTable {
         for row in first_row..first_row + rows {
             work::add(1);
             for sub in 0..8 {
-                for c in scratch.scanline(segments, row, sub) {
+                for (i, c) in scratch.scanline(segments, row, sub).iter().enumerate() {
+                    let direction = if !even_odd { c.direction } else if i % 2 == 0 { 1 } else { -1 };
                     entries.extend_from_slice(&c.x.to_bits().to_le_bytes());
-                    entries.extend_from_slice(&c.direction.to_le_bytes());
+                    entries.extend_from_slice(&direction.to_le_bytes());
                 }
                 offsets.push((entries.len() / 8) as u32);
             }
