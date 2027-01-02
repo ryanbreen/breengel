@@ -52,7 +52,8 @@ hand out a second color. It says so with `profile::PAINTS`, which `gpu::paints()
 commands, and a pipeline from `Rules::PIPELINES` on, where `Rules::PAINTS` is `false`. What [section 26](breengel.md#26-paints-glyphs-and-paths) draws on the other
 devices is said there.
 
-`Rules::PIXEL` counts in the steps of `draw::steps`, as every limit does. It cannot be more than `limits::PIXEL`: a kernel whose limit is does not build.
+`Rules::steps` counts more than `draw::steps` for the pipelines that VirGL takes longer for, and `gpu::steps` says the same numbers to `libgfx`.
+`Rules::PIXEL` counts in these steps, as every limit does. It cannot be more than `limits::PIXEL`: a kernel whose limit is does not build.
 
 ## Gus Kit
 

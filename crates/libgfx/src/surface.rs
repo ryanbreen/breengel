@@ -233,7 +233,7 @@ pub(crate) fn word(c: Color) -> u32 {
 
 /// The work of a pixel of `pipe`, with the copy of it that blending reads.
 pub(crate) fn steps(pipe: u32) -> u64 {
-    abi::draw::steps(pipe).expect("a pipeline of the catalog") + u64::from(abi::draw::blended(pipe))
+    gpu::steps(pipe).expect("a pipeline of the catalog") + u64::from(abi::draw::blended(pipe))
 }
 
 /// An instance's parameters: `values`, and zeros.

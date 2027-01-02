@@ -24,6 +24,10 @@ use abi::{errno::*, format, kind, pipeline, Mode, Modes, Present, Submit, Upload
 
 /// Whether draws that lie over each other may share a command: this device blends them in order.
 pub const BLENDS_IN_ORDER: bool = true;
+/// What a pixel of a pipeline counts as on this system.
+pub fn steps(pipe: u32) -> Option<u64> {
+    abi::draw::steps(pipe)
+}
 /// Whether it has `PAINT`, `CLIP`, and the pipelines for colors with alpha (`abi::paint`).
 pub fn paints() -> bool {
     !WITHOUT_PAINTS.load(Relaxed)

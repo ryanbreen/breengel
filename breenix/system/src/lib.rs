@@ -68,6 +68,11 @@ pub mod gpu {
         }
     }
 
+    /// What the kernel counts for a pixel of a pipeline.
+    pub fn steps(pipe: u32) -> Option<u64> {
+        abi::stream::steps(pipe)
+    }
+
     /// A device of Breenix's may blend the instances of one draw in any order.
     pub const BLENDS_IN_ORDER: bool = false;
 

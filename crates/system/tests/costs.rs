@@ -31,7 +31,7 @@ fn number(name: &str, or: u32) -> u32 {
 
 /// The crossings of a glyph of 1024 by 1 pixels: as many in its row as one pixel may have, which are also
 /// its table's first sub-row.
-const CROSSINGS: u32 = 65_535;
+const CROSSINGS: u32 = (abi::limits::PIXEL / 64) as u32 - 1;
 fn crossing(i: u32) -> u32 {
     match i {
         0 => 0,
@@ -349,7 +349,7 @@ pub fn pipelines(side: u32) {
         let mut words = Vec::new();
         let (step, band) = one(&mut words, *pipe, *texture, params);
         let ms = time(&words, step);
-        println!("{name}: {ms:.2} ms, {:.1} of SOLID; priced {:?}, in {} streams", ms / solid, draw::steps(*pipe).expect("known"), (side as usize * side as usize).div_ceil(band));
+        println!("{name}: {ms:.2} ms, {:.1} of SOLID; priced {:?}, in {} streams", ms / solid, gpu::steps(*pipe).expect("known"), (side as usize * side as usize).div_ceil(band));
     }
     gone(&made);
 }

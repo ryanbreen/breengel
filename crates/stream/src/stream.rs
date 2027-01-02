@@ -295,6 +295,10 @@ pub enum Blending {
 pub trait Rules {
     /// Steps of work in one pixel of one instance.
     const PIXEL: u64 = limits::PIXEL;
+    /// What [`super::draw::steps`] says, or more, where the system's device takes longer for a pipeline.
+    fn steps(pipe: u32) -> Option<u64> {
+        super::draw::steps(pipe)
+    }
     /// The pipelines of the catalog that the system has are those below this number.
     const PIPELINES: u32 = pipeline::COUNT;
     /// Whether the system takes `PAINT` and `CLIP` ([`super::paint`]). One that does not say so refuses them.
@@ -504,7 +508,7 @@ fn each<S: Rules, K: Sink>(words: &(impl Words + ?Sized), resolver: &impl Resolv
                 let t = target.ok_or(error::NO_TARGET)?;
                 let pipe = words.word(at + 2);
                 if pipe & 0x8000_0000 != 0 { return Err(error::FILTERED_SAMPLER); }
-                let weight = d::steps(pipe).filter(|_| pipe < S::PIPELINES).ok_or(error::BAD_PIPELINE)?;
+                let weight = S::steps(pipe).filter(|_| pipe < S::PIPELINES).ok_or(error::BAD_PIPELINE)?;
                 let color = words.word(at + 3);
                 let texture = handle_at(words, at + 4);
                 let buffer = handle_at(words, at + 6);
@@ -589,7 +593,7 @@ fn each<S: Rules, K: Sink>(words: &(impl Words + ?Sized), resolver: &impl Resolv
                         }
                         steps
                     } else if pipe == pipeline::BOX_FILTER {
-                        let one = d::box_steps([a[6], a[7], a[2], a[3]]);
+                        let one = d::box_steps([a[6], a[7], a[2], a[3]], weight);
                         if one > S::PIXEL { return Err(error::WORK_LIMIT); }
                         area(r).saturating_mul(one)
                     } else { area(r) * weight };

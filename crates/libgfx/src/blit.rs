@@ -279,7 +279,7 @@ pub fn blit_stretched(dst: &mut Surface, src: &dyn Source, to: Rect, from: Rect)
         return;
     }
     let (pipe, cost) = if shrinks {
-        (pipeline::BOX_FILTER, abi::draw::box_steps([from.w, from.h, to.w, to.h].map(|side| side as u32)))
+        (pipeline::BOX_FILTER, abi::draw::box_steps([from.w, from.h, to.w, to.h].map(|side| side as u32), steps(pipeline::BOX_FILTER)))
     } else {
         (pipeline::NEAREST_SCALED, steps(pipeline::NEAREST_SCALED))
     };
