@@ -85,7 +85,7 @@ fn is_more(c: char) -> bool {
 }
 /// Whether `text` has anything for this module, where `has` says what the widgets' own fonts have.
 pub(super) fn is_needed(text: &str, mut has: impl FnMut(char) -> bool) -> bool {
-    breengel_system::gpu::PAINTS && text.chars().any(|c| c >= '\u{300}' && (is_more(c) || !has(c)))
+    breengel_system::gpu::paints() && text.chars().any(|c| c >= '\u{300}' && (is_more(c) || !has(c)))
 }
 
 impl Default for World {

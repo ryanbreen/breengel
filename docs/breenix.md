@@ -45,12 +45,12 @@ its clipboard. The libraries' own tests run here.
 Nothing for each command: `breenix/system` passes the kernel's calls on with `pub use`, so a command stream goes from the library to the kernel
 with no allocation and no copy between. `breenix/system/tests/agreement.rs` holds the numbers of events and of a window's state to the kernel's.
 
-## What its kernel does not have yet
+## What only some of its devices have
 
-`PAINT`, `CLIP`, and the pipelines `COVERAGE_OVER` and `SOLID_OVER` of [stream.md](stream.md). The shared check refuses the two commands, and a pipeline from
-`Rules::PIPELINES` on, unless the system's `stream::Rules` say that it has them (`Rules::PAINTS`). Until Breenix's do, `gpu::PAINTS` is `false` there, and
-what [section 26](breengel.md#26-paints-glyphs-and-paths) adds is not drawn. Nothing that Breenix's programs draw today needs them. `breenix/system` takes
-the numbers of these commands from `crates/stream`, by way of the link `breengel`.
+`PAINT`, `CLIP`, and the pipelines `COVERAGE_OVER` and `SOLID_OVER` of [stream.md](stream.md): the kernel draws them on VirGL, where the host lets a program
+hand out a second color. It says so with `profile::PAINTS`, which `gpu::paints()` reads, and picks its `stream::Rules` by it: the shared check refuses the two
+commands, and a pipeline from `Rules::PIPELINES` on, where `Rules::PAINTS` is `false`. What [section 26](breengel.md#26-paints-glyphs-and-paths) draws on the other
+devices is said there.
 
 `Rules::PIXEL` counts in the steps of `draw::steps`, as every limit does. It cannot be more than `limits::PIXEL`: a kernel whose limit is does not build.
 

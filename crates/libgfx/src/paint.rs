@@ -9,7 +9,7 @@
 use alloc::vec::Vec;
 
 use bgl::{paint::{self as abi_paint, block as b, flags as f, source as s}, pipeline};
-use breengel_system::gpu::{self, abi};
+use breengel_system::gpu;
 
 use crate::blit::Source;
 use crate::color::Color;
@@ -56,7 +56,7 @@ impl Area {
     pub const fn new(x: f32, y: f32, w: f32, h: f32) -> Self {
         Self { x, y, w, h }
     }
-    fn good(&self) -> bool {
+    pub(crate) fn good(&self) -> bool {
         [self.x, self.y, self.w, self.h].iter().all(|v| v.abs() <= FAR) && self.w > 0.0 && self.h > 0.0
     }
     fn grown(&self, by: f32) -> Self {
@@ -83,7 +83,7 @@ impl Corners {
     fn is_square(&self) -> bool {
         self.0.iter().all(|r| !(r[0] > 0.0 && r[1] > 0.0))
     }
-    fn fitted(self, area: &Area) -> [[f32; 2]; 4] {
+    pub(crate) fn fitted(self, area: &Area) -> [[f32; 2]; 4] {
         let r = self.0.map(|[x, y]| if x > 0.0 && y > 0.0 { [x.min(FAR), y.min(FAR)] } else { [0.0; 2] });
         let mut by = 1.0f32;
         for (side, length) in [(r[0][0] + r[1][0], area.w), (r[3][0] + r[2][0], area.w), (r[0][1] + r[3][1], area.h), (r[1][1] + r[2][1], area.h)] {
@@ -209,7 +209,7 @@ const MOST_BLUR: f32 = 46_340.0;
 const REACH: f32 = 3.0;
 
 fn shade(fb: &mut Surface, shape: Shape, area: Area, corners: Corners, sigma: f32, color: Rgba, flags: u32) {
-    if !area.good() {
+    if !area.good() || !gpu::paints() {
         return;
     }
     let Some(mut made) = begin(fb, &shape, Style::PLAIN) else { return };
@@ -319,7 +319,7 @@ pub(crate) fn shape_words(inverse: &Matrix, area: &Area, corners: Corners) -> [u
     v.map(f32::to_bits)
 }
 
-fn corners_of(matrix: &Matrix, area: &Area) -> [[f64; 2]; 4] {
+pub(crate) fn corners_of(matrix: &Matrix, area: &Area) -> [[f64; 2]; 4] {
     let (x0, y0, x1, y1) = (area.x, area.y, area.x + area.w, area.y + area.h);
     [[x0, y0], [x1, y0], [x1, y1], [x0, y1]].map(|[x, y]| matrix.apply(x.into(), y.into()))
 }
@@ -354,13 +354,17 @@ fn filled(fb: &mut Surface, shape: Shape, fill: Fill<'_>, style: Style) {
                 let seen = out.intersect(&fb.clip_box());
                 if seen.is_empty() { return; }
                 let pipe = if color.a == 255 { pipeline::SOLID } else { pipeline::SOLID_OVER };
-                if color.a == 255 || gpu::PAINTS {
+                if color.a == 255 || gpu::paints() {
                     work::add(1);
                     if color.a == 255 { fb.submit(|c| c.solid(color.word(), &[seen.corners()])) } else { fb.draw(pipe, color.word(), 0, steps(pipe), [(seen, [0; 16])]) }
                     return fb.mark(seen);
                 }
             }
         }
+    }
+    if !gpu::paints() {
+        if shape.area.good() { crate::plain::fill(fb, &shape.area, shape.corners, shape.hole.map(|h| h.0).filter(Area::good), fill, style); }
+        return;
     }
     if let Fill::Picture { source, from, to, smooth, repeat } = fill {
         return pictured(fb, shape, Has { source, size: [source.width(), source.height()], edges: false }, from, to, smooth, repeat, style);
@@ -548,7 +552,7 @@ impl Surface {
     /// Draw what `draw` draws as one picture, in this surface's own coordinates, and put that down by `style`. Only
     /// what lies in `bounds`, which are pixels, and in the clip is kept. Clips and the matrix hold inside too. Groups that
     /// are deeper in each other, or larger together, than `surface::GROUP_DEPTH` and `GROUP_PIXELS` let them be are drawn
-    /// without `style` and `filters`.
+    /// without `style` and `filters`, and so are all of them on a device without paints.
     pub fn group<R>(&mut self, bounds: Rect, style: Style, filters: &[Filter], draw: impl FnOnce(&mut Surface) -> R) -> R {
         if style == Style::PLAIN && filters.is_empty() {
             // Drawn together or one by one, it is the same.
@@ -572,10 +576,11 @@ impl Surface {
         let wide = Box64 { x0: seen.x0 - reach, y0: seen.y0 - reach, x1: seen.x1 + reach, y1: seen.y1 + reach };
         // What is drawn beyond the clip may come into it by a filter. What is beyond the surface is not known.
         let inside = Box64::of(bounds.x, bounds.y, bounds.w, bounds.h).intersect(&wide).intersect(&all);
-        if !gpu::PAINTS { self.fail(-abi::errno::ENODEV); }
         let held = Box64 { x0: inside.x0 - reach, y0: inside.y0 - reach, x1: inside.x1 + reach, y1: inside.y1 + reach }.intersect(&all);
-        let nothing = seen.is_empty() || inside.is_empty() || style.opacity == 0 || style.blend >= blend::COUNT;
-        let layer = if nothing || !gpu::PAINTS { None } else {
+        // A device without paints draws what is in it one by one, or nothing where little of it would be seen.
+        let least = if gpu::paints() { 1 } else { 128 };
+        let nothing = seen.is_empty() || inside.is_empty() || style.opacity < least || style.blend >= blend::COUNT;
+        let layer = if nothing || !gpu::paints() { None } else {
             self.layer(held.x1, held.y1).unwrap_or_else(|error| {
                 self.fail(error);
                 None
@@ -616,7 +621,7 @@ impl Surface {
 
     /// Blur what is already in this surface inside a box with round corners, as frosted glass does.
     pub fn blur_behind(&mut self, area: Area, corners: Corners, sigma: f32) {
-        if !gpu::PAINTS { return self.fail(-abi::errno::ENODEV); }
+        if !gpu::paints() { return; }
         let seen = bounds(&self.matrix(), &area).intersect(&self.clip_box());
         if !area.good() || seen.is_empty() || sigma.is_nan() || sigma < LEAST_BLUR { return; }
         let reach = ceil(f64::from(REACH * sigma.min(1024.0))) as i64;

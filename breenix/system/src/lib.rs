@@ -43,21 +43,30 @@ pub mod process {
 
 /// The device: system call 416, with the kernel's own command stream.
 pub mod gpu {
+    use core::sync::atomic::{AtomicU8, Ordering::Relaxed};
+
     pub use libbreenix::gpu::*;
 
-    /// The words of a stream: those of Breenix's kernel, and the names of what it does not take yet.
+    /// The words of a stream.
     pub mod abi {
         pub use breengel_stream::paint;
         pub use libbreenix::gpu::abi::*;
-
-        pub mod pipeline {
-            pub use breengel_stream::pipeline::{COVERAGE_OVER, SOLID_OVER};
-            pub use libbreenix::gpu::abi::pipeline::*;
-        }
     }
 
-    /// Whether the system takes `PAINT`, `CLIP`, and the pipelines that put premultiplied colors over others.
-    pub const PAINTS: bool = false;
+    /// Whether the kernel takes `PAINT`, `CLIP`, and the pipelines that put premultiplied colors over others on this device.
+    pub fn paints() -> bool {
+        // 0 until the kernel was asked: a device stays the same.
+        static ANSWER: AtomicU8 = AtomicU8::new(0);
+        match ANSWER.load(Relaxed) {
+            0 => {
+                let (error, caps) = caps();
+                let takes = error == 0 && caps.profile & abi::profile::PAINTS != 0;
+                if error == 0 { ANSWER.store(1 + u8::from(takes), Relaxed); }
+                takes
+            }
+            known => known == 2,
+        }
+    }
 
     /// A device of Breenix's may blend the instances of one draw in any order.
     pub const BLENDS_IN_ORDER: bool = false;

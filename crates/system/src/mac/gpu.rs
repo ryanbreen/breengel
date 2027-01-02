@@ -10,6 +10,7 @@
 
 use core::ffi::c_void;
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Mutex, MutexGuard};
 
 use super::objc::{pool, string, text, Id, MtlClearColor, MtlOrigin, MtlSize, Own, NIL};
@@ -24,7 +25,17 @@ use abi::{errno::*, format, kind, pipeline, Mode, Modes, Present, Submit, Upload
 /// Whether draws that lie over each other may share a command: this device blends them in order.
 pub const BLENDS_IN_ORDER: bool = true;
 /// Whether it has `PAINT`, `CLIP`, and the pipelines for colors with alpha (`abi::paint`).
-pub const PAINTS: bool = true;
+pub fn paints() -> bool {
+    !WITHOUT_PAINTS.load(Relaxed)
+}
+/// A test may ask for a device without them, to see what the libraries draw then.
+#[doc(hidden)]
+pub static WITHOUT_PAINTS: AtomicBool = AtomicBool::new(false);
+/// What such a device takes.
+struct Fewer;
+impl abi::stream::Rules for Fewer {
+    const PIPELINES: u32 = pipeline::COVERAGE_OVER;
+}
 
 #[link(name = "Metal", kind = "framework")]
 unsafe extern "C" {
@@ -657,7 +668,8 @@ impl Gpu {
         metal.batch().map_err(failed)?;
         let mut writer = Writer { metal, steps: &mut steps, words: &mut held, block: (0, 0), clips: (0, 0), work: 0, failed: false };
         let before = writer.mark();
-        let walked = abi::stream::walk(words, &Names(&self.resources), Blending::InOrder, &mut writer);
+        let names = Names(&self.resources);
+        let walked = if paints() { abi::stream::walk(words, &names, Blending::InOrder, &mut writer) } else { abi::stream::walk_by::<Fewer>(words, &names, Blending::InOrder, &mut writer) };
         let out_of_memory = writer.failed;
         if walked.is_err() || out_of_memory {
             writer.rewind(before);

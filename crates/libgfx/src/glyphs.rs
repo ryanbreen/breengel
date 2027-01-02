@@ -145,10 +145,9 @@ fn shifted(lines: &mut [LineSegment], x: i64, y: i64) {
 /// baseline on a whole pixel, as all text here has, and turned or slanted text a quarter of a pixel down too. Glyphs that
 /// are broken are left out, and those that have colors of their own, as emoji, are drawn in them.
 pub fn draw_glyphs(fb: &mut Surface, font: &dyn Outlines, size: f32, glyphs: &[Glyph], color: impl Into<Rgba>) {
-    let color = color.into();
     let em = font.em();
-    if color.a == 0 || !(size > 0.0 && size < 65_536.0) || !(em > 0.0) { return; }
-    if !gpu::PAINTS && color.a != 255 { return fb.fail(-abi::errno::ENODEV); }
+    let Some(color) = inked(color.into(), 255) else { return };
+    if !(size > 0.0 && size < 65_536.0) || !(em > 0.0) { return; }
     let m = fb.matrix();
     let scale = f64::from(size) / f64::from(em);
     // From the font's units, where y goes up, to pixels.
@@ -160,7 +159,7 @@ pub fn draw_glyphs(fb: &mut Surface, font: &dyn Outlines, size: f32, glyphs: &[G
     let clip = fb.clip_box();
     if clip.is_empty() { return; }
     let plain;
-    let glyphs = if gpu::PAINTS && font.has_colors() {
+    let glyphs = if gpu::paints() && font.has_colors() {
         plain = crate::colored::draw(fb, font, size, glyphs, color);
         &plain[..]
     } else { glyphs };
@@ -237,6 +236,11 @@ pub fn draw_glyphs(fb: &mut Surface, font: &dyn Outlines, size: f32, glyphs: &[G
         made.draws.push((cache.pages[k.page].target.clone(), [i64::from(k.x) + seen.x0 - whole.x0, i64::from(k.y) + seen.y0 - whole.y0], seen));
     }
     if !made.draw(fb, color) { *held = None; }
+}
+
+/// The color that the device draws for one with alpha, or none where nothing of it is to be seen.
+fn inked(color: Rgba, opacity: u8) -> Option<Rgba> {
+    if gpu::paints() { (color.a > 0).then_some(color) } else { crate::plain::ink(color, opacity) }
 }
 
 /// A glyph could not be made. Only a device that is lost is an error of the surface: then all of it is drawn again.
@@ -380,7 +384,8 @@ impl Made {
             }
             fb.mark(whole);
         }
-        let pipe = if gpu::PAINTS { pipeline::COVERAGE_OVER } else { pipeline::COVERAGE };
+        // The older pipeline takes coverage from a target for each channel, which are all the same here.
+        let (pipe, channels) = if gpu::paints() { (pipeline::COVERAGE_OVER, 0) } else { (pipeline::COVERAGE, 1) };
         let mut left = draws;
         while let Some(page) = left.first().map(|d| d.0.handle()) {
             let (mut parts, mut later, mut whole): (Vec<(Box64, [u32; 16])>, Vec<_>, Box64) = (Vec::new(), Vec::new(), Box64::EMPTY);
@@ -388,7 +393,7 @@ impl Made {
                 // Where a device mixes one draw's pixels in any order, two that meet are two draws.
                 let meets = !gpu::BLENDS_IN_ORDER && (parts.len() >= 256 || parts.iter().any(|p| !p.0.intersect(&d.2).is_empty()));
                 if d.0.handle() != page || meets { later.push(d); continue; }
-                parts.push((d.2, params(&[d.2.x0, d.2.y0, d.1[0], d.1[1]])));
+                parts.push((d.2, params(&[d.2.x0, d.2.y0, d.1[0], d.1[1], channels])));
                 whole = if whole.is_empty() { d.2 } else { whole.union(&d.2) };
             }
             fb.draw(pipe, color.word(), page, steps(pipe), parts);
@@ -418,7 +423,7 @@ pub fn fill_path(fb: &mut Surface, path: &Path, rule: Rule, fill: Fill<'_>, styl
     let Some(seen) = around(&lines).map(|b| b.intersect(&fb.clip_box())).filter(|b| !b.is_empty()) else { return };
     shifted(&mut lines, seen.x0, seen.y0);
     let once = |fb: &mut Surface, color: Rgba| {
-        if !gpu::PAINTS && color.a != 255 { return fb.fail(-abi::errno::ENODEV); }
+        let Some(color) = inked(color, style.opacity) else { return };
         let mut made = Made::default();
         let large = (seen.x1 - seen.x0) * (seen.y1 - seen.y0) > 128 * 128;
         match if large { made.large(&lines, seen, rule == Rule::EvenOdd) } else { made.once(&lines, seen, rule == Rule::EvenOdd) } {
