@@ -1212,8 +1212,11 @@ After `Ok` or `Open::Drivers`, and for as long as the process lives:
 - It starts no other process. On macOS the sandbox lets it become one of the system's programs, and that one ends before its first line.
 - It finds no service of the system, and the rights to those that it had found are given back. So it opens no address, reads and writes no
   clipboard, posts no notification, asks no keychain, reads and writes no preferences, sends no Apple event, and does not reach the window server.
-- What was open stays open: the line, a file, and memory, mapped files and shared memory among it. What it had read stays in its memory. It computes, allocates, and starts
-  threads as before.
+- What was open stays open: the line, a file, and memory, mapped files and shared memory among it. What it had read stays in its memory. It computes, and allocates.
+- Its threads go on, those that it starts and those that it had: they wait, wake each other, and end, whether they waited before the call or not.
+
+A framework that used a service before the call may go on saying that all went well, and nothing comes of it: what it writes to the clipboard
+or in its preferences then reaches nobody.
 
 What a process can still do on macOS after that, if a bad file takes it over:
 
@@ -1221,13 +1224,16 @@ What a process can still do on macOS after that, if a bad file takes it over:
   of the graphics device, and of power. Some of these act for the whole Mac, such as the state of Caps Lock. This is the way to other programs that stays open.
 - **Ask about the Mac and its user's programs:** the serial number, and where a running program's file is.
 - **Keep the port of the system's guard of tasks**, which is asked who may take hold of another process. Taking hold of one is refused.
+- **Wake another program by a semaphore that the two share**, if it got one from it before the call. Whose a semaphore is cannot be told, and a
+  process needs its own ones for its threads, so all of them stay. None comes over the line, and `start` gives none.
 - **Ask for the size of a file**, and make or remove empty folders in its own container, `~/Library/Containers/ID`, with attributes that hold a few words.
 
 So a helper is a good place to read a file, and its answer is still a stranger's: the program checks what comes back over the line.
 
 Three parts of macOS do this together. The App Sandbox comes with the signature, and holds from the first instruction: no network, and none
 of the user's files. `setrlimit` then sets the largest number of open files and of processes to zero, which only the superuser raises again. Last,
-`shut_off()` gives back the process's bootstrap port, by which services are found, and every other right to send to a Mach port that is not its own.
+`shut_off()` gives back the process's bootstrap port, by which services are found, and every other right to send to a Mach port behind which there may be a program. It judges a right by what it leads to, and keeps those to the
+process itself, to its threads, and to semaphores, clocks, and vouchers, which are objects of the kernel's.
 Two of its ports cannot be given back, neither by the process nor when it is started, and they are what `Open::Drivers` stands for.
 
 Before it changes anything, `shut_off()` asks the kernel whether the process runs in the sandbox, and reads in its signature that it has no other right. A helper that was signed
@@ -1240,7 +1246,7 @@ ended when it makes that call, so BreenGL does not use it.
 `breengel-bundle PACKAGE --helper HELPER` builds the package `HELPER`, puts it into `Contents/Helpers/HELPER.app` with the identifier
 `ID.HELPER`, and signs it with the App Sandbox and no other right. `crates/example-helper` is one: it tries thirteen things before and
 after `shut_off()`, and `breengel-example --helper` prints what came of them. `crates/system/tests/shut_off.rs` tries more than thirty from inside, each service that the
-sandbox's profile for applications names among them. The first start of a helper on a Mac takes 0.2 to 0.4 seconds, in which the system makes its container, and a later one 40 to 60 ms.
+sandbox's profile for applications names among them, looks from outside at what came of it, and keeps thirty threads busy with each other from before the call until long after it. The first start of a helper on a Mac takes 0.2 to 0.4 seconds, in which the system makes its container, and a later one 40 to 60 ms.
 
 On Breenix `shut_off()` gives the process `PR_SET_NO_NEW_PRIVS` and a seccomp filter, and the threads that run already get both with the one
 that calls. The filter is a list of what is allowed, in `breenix/system/src/confine.rs`, and every other call ends with `EPERM`: reading, writing, and

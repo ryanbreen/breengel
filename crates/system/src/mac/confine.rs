@@ -9,7 +9,14 @@
 //! - Every service of the system, such as the clipboard, the window server, and the one that opens an address, is
 //!   another program that is reached by a right to send to its Mach port. A process finds them with one such right,
 //!   its bootstrap port, which the system hands to each. Here it is given back, with every other right to send that
-//!   is not to the process itself or to its own threads. No service hands out another.
+//!   may lead to a program. No service hands out another.
+//!
+//! A right is judged by what it leads to. The process keeps those to itself, to its own threads, and to three kinds of
+//! objects in the kernel behind which there is no program: semaphores, which its threads wait on, clocks, and the
+//! vouchers that say for whom a thread works. So the threads that it has go on, wait, wake each other, and end.
+//! Whether a semaphore is the process's own cannot be told. Each is kept, so one that another program had sent it
+//! would be too, and the two could go on waking each other with it. Anything else that the kernel does not name is
+//! taken for the way to a service, and given back.
 //!
 //! Two of a task's ports cannot be given back: `task_set_special_port` refuses, and `posix_spawn` starts no program
 //! without them. One is the host's, which leads to the drivers in the kernel, as far as the sandbox lets a program
@@ -63,6 +70,7 @@ unsafe extern "C" {
     fn task_threads(task: u32, threads: *mut *mut u32, count: *mut u32) -> i32;
     fn mach_port_names(task: u32, names: *mut *mut u32, count: *mut u32, kinds: *mut *mut u32, kind_count: *mut u32) -> i32;
     fn mach_port_mod_refs(task: u32, name: u32, right: u32, by: i32) -> i32;
+    fn mach_port_kobject(task: u32, name: u32, kind: *mut u32, address: *mut u64) -> i32;
     fn mach_port_get_refs(task: u32, name: u32, right: u32, refs: *mut u32) -> i32;
     fn mach_port_deallocate(task: u32, name: u32) -> i32;
     fn mach_vm_deallocate(task: u32, address: u64, size: u64) -> i32;
@@ -76,6 +84,10 @@ const DEBUG: i32 = 10;
 const EXCEPTIONS: u32 = 0x1ffe;
 /// The rights to send, and to send once, as `mach_port_mod_refs` takes them, and as `mach_port_names` reports them.
 const SEND: [(u32, u32); 2] = [(0, 1 << 16), (2, 1 << 18)];
+/// From `mach_debug/ipc_info.h`, what a right may lead to and stay: a semaphore, a clock, and a voucher.
+const KEPT: [u32; 3] = [23, 25, 37];
+/// From `mach/kern_return.h`: there is nothing of that name, or no right that leads anywhere.
+const NAMELESS: [i32; 2] = [15, 17];
 
 /// From here on this process opens no file, no folder, and no socket, starts no other process, and reaches no service
 /// of the system. Descriptors that are open go on working, and so does memory. Nothing undoes it.
@@ -118,8 +130,8 @@ fn gone(which: i32) -> bool {
 
 /// Give back every right to send to another program. False if one stays.
 fn give_up_ports() -> bool {
-    // SAFETY: each call is made as its header has it. The names of this task and of its threads are the
-    // ones that the C library goes on using, and no other is kept by anything that still has a use here.
+    // SAFETY: each call is made as its header has it. What the C library and its threads go on using is not among
+    // `others`. Who has one of those names asks a service by it, which is refused from here on.
     unsafe {
         let task = mach_task_self_;
         bootstrap_port = 0;
@@ -149,7 +161,7 @@ fn give_up_ports() -> bool {
     }
 }
 
-/// The names of the rights to send that this process has, but those to itself.
+/// The names of the rights to send that this process has and that may lead to another program.
 fn others(task: u32) -> Option<Vec<(u32, u32)>> {
     /// What the kernel made for the caller, and a copy of it.
     unsafe fn take(task: u32, at: *mut u32, count: u32) -> Vec<u32> {
@@ -165,7 +177,14 @@ fn others(task: u32) -> Option<Vec<(u32, u32)>> {
     }
     // SAFETY: as their headers have them. What comes back is copied and given back once.
     unsafe {
-        let (mut at, mut count) = (core::ptr::null_mut(), 0);
+        // The names come first: a thread that has one among them is running, or gave it back when it ended, and a
+        // thread that starts after this has none.
+        let (mut names, mut kinds, mut count, mut more) = (core::ptr::null_mut(), core::ptr::null_mut(), 0, 0);
+        if mach_port_names(task, &mut names, &mut count, &mut kinds, &mut more) != 0 {
+            return None;
+        }
+        let (names, kinds) = (take(task, names, count), take(task, kinds, more));
+        let mut at = core::ptr::null_mut();
         if task_threads(task, &mut at, &mut count) != 0 {
             return None;
         }
@@ -174,14 +193,16 @@ fn others(task: u32) -> Option<Vec<(u32, u32)>> {
             mach_port_deallocate(task, *thread);
         }
         own.push(task);
-        let (mut names, mut kinds, mut more) = (core::ptr::null_mut(), core::ptr::null_mut(), 0);
-        if mach_port_names(task, &mut names, &mut count, &mut kinds, &mut more) != 0 {
-            return None;
-        }
-        let (names, kinds) = (take(task, names, count), take(task, kinds, more));
+        let foreign = |name: u32| {
+            let (mut kind, mut address) = (0, 0);
+            match mach_port_kobject(task, name, &mut kind, &mut address) {
+                0 => !KEPT.contains(&kind),
+                code => !NAMELESS.contains(&code),
+            }
+        };
         let rights = |(name, kind): (u32, u32)| SEND.into_iter().filter(move |right| kind & right.1 != 0).map(move |right| (name, right.0));
         // With the right to receive at the same port, what is sent comes back to this process.
-        Some(names.into_iter().zip(kinds).filter(|(name, kind)| !own.contains(name) && kind & 1 << 17 == 0).flat_map(rights).collect())
+        Some(names.into_iter().zip(kinds).filter(|(name, kind)| kind & 1 << 17 == 0 && !own.contains(name)).flat_map(rights).filter(|(name, _)| foreign(*name)).collect())
     }
 }
 
