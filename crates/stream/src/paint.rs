@@ -2,7 +2,7 @@
 //! gradient, a picture, or a shadow in it, and `CLIP`, round and turned clips for everything that follows.
 //! `docs/stream.md` has every formula. Numbers are 32-bit floats where a word is called one.
 
-use crate::stream::SourceInfo;
+use super::stream::SourceInfo;
 
 /// `[PAINT, 8 + 4n + b, source, flags, texture_lo, texture_hi, n, b, (x0, y0, x1, y1) * n, block * b]`
 pub const PAINT: u32 = 10;
@@ -171,13 +171,13 @@ pub fn valid(source: u32, flags: u32, block: &[u32], tex: Option<SourceInfo>) ->
             let inside = from[0] < from[2] && from[1] < from[3] && from[2] <= tex.width && from[3] <= tex.height;
             inside && if source == s::PICTURE {
                 (1..=TAPS).contains(&taps) && count == 0 && tail.is_empty()
-                    && (flags & (f::RED | f::ALPHA) != 0 || (block[b::COLOR] == 0 && tex.format != crate::format::R8))
+                    && (flags & (f::RED | f::ALPHA) != 0 || (block[b::COLOR] == 0 && tex.format != super::format::R8))
             } else {
                 // Whole pixels between a pixel and its texel.
                 let m = [32, 33, 34, 35, 36, 37].map(|i: usize| f32::from_bits(block[i]));
                 let whole = |v: f32| v >= -LARGEST / 256.0 && v <= LARGEST / 256.0 && (v as i32) as f32 == v;
                 let sum = tail.iter().enumerate().map(|(i, &w)| u64::from(w) * if i == 0 { 1 } else { 2 }).sum::<u64>();
-                [m[0], m[1], m[3], m[4]] == [1.0, 0.0, 0.0, 1.0] && whole(m[2]) && whole(m[5]) && tex.format != crate::format::R8
+                [m[0], m[1], m[3], m[4]] == [1.0, 0.0, 0.0, 1.0] && whole(m[2]) && whole(m[5]) && tex.format != super::format::R8
                     && taps == 0 && block[b::COLOR] == 0 && (1..=WEIGHTS).contains(&count) && tail.len() == count && sum == 65_536
             }
         }

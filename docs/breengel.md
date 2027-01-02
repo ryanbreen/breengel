@@ -698,9 +698,12 @@ uses those TrueType advances. Bitmap-font APIs and their independent text cases 
 ### 14.1 The theme
 
 The colors of the toolkit and the apps, and the sizes a look may change, are fields of `Theme`
-(`crates/libbui/src/theme.rs`). It has three looks: `Theme::current()`, the product's; `Theme::fixture()`, for tests of
+(`crates/libbui/src/theme.rs`). It has four looks: `Theme::current()`, the product's; `Theme::light()`, the same for a light desktop; `Theme::fixture()`, for tests of
 drawing primitives; and `Theme::alt()`, a light look unlike the product's. `look=` in `bwm.conf` names the one bwm and
-Breengel's windows use, `current` by default, and `Theme::active()` returns it.
+Breengel's windows use, and without it they use `current` or `light`, by the system's appearance. `Theme::active()`
+returns the one in use. When the appearance changes, a window has the other look and then gets
+`Event::AppearanceChanged { dark }`, and an app of `breengel::app` is laid out and drawn again. `breengel::look::dark()` says
+which appearance it is, also where the settings name a look.
 
 The widget and text-entry cases, and the ui-testing widget scene with its stored pictures, draw with
 `Theme::fixture()`, not with the product's look:

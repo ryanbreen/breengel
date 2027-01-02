@@ -273,28 +273,33 @@ pub fn blit_stretched(dst: &mut Surface, src: &dyn Source, to: Rect, from: Rect)
     }
     // The box filter writes no alpha, so a plain copy, which a transparent source may need, is not its work.
     let shrinks = from.w >= to.w && from.h >= to.h && (from.w, from.h) != (to.w, to.h);
-    let bin = if shrinks { (from.w as u64).div_ceil(to.w as u64) * (from.h as u64).div_ceil(to.h as u64) } else { 0 };
-    let (pipe, cost) = if shrinks {
-        (pipeline::BOX_FILTER, (32 + bin) * steps(pipeline::BOX_FILTER))
-    } else {
-        (pipeline::NEAREST_SCALED, steps(pipeline::NEAREST_SCALED))
-    };
-    // A device gives up on a pixel that is the mean of more than about a million (docs/stream.md): that is shrunk twice.
-    if 32 + bin > 1 << 20 {
-        let once = |from: i32, to: i32| (to as i64 * 512).min(from as i64) as i32;
-        let between = Rect { x: 0, y: 0, w: once(from.w, to.w), h: once(from.h, to.h) };
-        match Surface::new(between.w as usize, between.h as usize, Format::BGRX) {
-            Ok(mut small) => {
-                small.batch(|small| blit_stretched(small, src, between, from));
-                blit_stretched(dst, &small, to, between);
-            }
-            Err(_) => dst.fail(-abi::errno::ENOMEM),
-        }
-        return;
-    }
     let whole = Box64::of(to.x, to.y, to.w, to.h);
     let v = whole.intersect(&dst.clip_box());
     if v.is_empty() {
+        return;
+    }
+    let (pipe, cost) = if shrinks {
+        (pipeline::BOX_FILTER, abi::draw::box_steps([from.w, from.h, to.w, to.h].map(|side| side as u32)))
+    } else {
+        (pipeline::NEAREST_SCALED, steps(pipeline::NEAREST_SCALED))
+    };
+    // A device gives up on a pixel that is the mean of too many (docs/stream.md): that is shrunk twice, each time by
+    // at most 128, which takes a picture as large as there is to one pixel.
+    if cost > abi::limits::PIXEL {
+        let once = |from: i32, to: i32| (to as i64 * 128).min(from as i64) as i32;
+        let between = Rect { x: 0, y: 0, w: once(from.w, to.w), h: once(from.h, to.h) };
+        let small = Surface::storage(between.w as usize, between.h as usize, Format::BGRX).map_err(|e| match e {
+            SurfaceError::Device(e) => e,
+            _ => -abi::errno::EINVAL,
+        }).and_then(|mut small| {
+            small.batch(|small| blit_stretched(small, src, between, from));
+            // A second pass over pixels that the first one did not draw would show something else as the picture.
+            small.wait().map(|()| small)
+        });
+        match small {
+            Ok(small) => blit_stretched(dst, &small, to, between),
+            Err(e) => dst.fail(e),
+        }
         return;
     }
     let flags = if src.format().premultiplied && dst.format().premultiplied { 0 } else { gpu::abi::draw::SOURCE_OPAQUE };

@@ -44,7 +44,7 @@ A new system is a third crate with the same names. `crates/suite` then says whet
 | `fonts::display`, `mono`, `named`, `config_file` | files of fonts | `/usr/share/fonts` | the bundle's, and Core Text for a name | the program's own, and a walk of the system's folders for a name |
 | `fonts::holding`, `open` | the fonts that may show a letter, and the bytes of one | every font of `/usr/share/fonts` | Core Text's choice, and a mapped file | a walk of the system's folders, looking into each font |
 | `folders::places` | what a file picker offers | home folders | home folders and volumes | `user-dirs.dirs` and mounts |
-| `desktop::dark`, `keep_dark` | the user's light or dark | dark | the effective appearance | the desktop portal's `color-scheme` |
+| `desktop::dark`, `keep_dark` | the user's light or dark | `appearance=` in `/etc/bwm.conf`, which Preferences writes | the effective appearance | the desktop portal's `color-scheme` |
 | `local_time` | the zone, and 12 or 24 hours | the session's zone | `localtime_r` and the user's settings | `localtime_r` |
 | `ui_clock` | one clock for frames, timers, and events | the kernel's, which a test may step | `CLOCK_UPTIME_RAW` | `CLOCK_MONOTONIC`, which the compositor's times use too |
 | `image::read_only` | whether a table is a constant of the program | the program's own ELF header | `mach_vm_region` | `/proc/self/maps`, or `kinfo_getvmmap` on FreeBSD |

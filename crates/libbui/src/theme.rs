@@ -1,5 +1,5 @@
 //! The toolkit's and the apps' style values: the colors, and the sizes a look may change.
-//! Three looks exist, as bwm's do (`bwm/look.rs`): the product's, a fixture that tests of
+//! Four looks exist, as bwm's do (`bwm/look.rs`): the product's, the same for a light desktop, a fixture that tests of
 //! drawing primitives render with, and an alternate unlike the product's. The
 //! desktop's `look=` setting chooses one; breengel applies it when an app
 //! opens its window. Sizes are logical units.
@@ -514,7 +514,7 @@ static LIGHT: Theme = Theme {
     accent: Color::rgb(70, 130, 220),
     text_primary: Color::rgb(18, 21, 29),
     text_secondary: Color::rgb(85, 90, 105),
-    overlay_text: Color::rgb(55, 55, 55),
+    overlay_text: Color::rgb(200, 200, 200),
     text_active: Color::WHITE,
     border: Color::rgb(142, 148, 167),
     focus_ring: Color::rgb(70, 130, 220),
