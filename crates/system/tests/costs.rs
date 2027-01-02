@@ -76,6 +76,13 @@ fn make(side: u32) -> Made {
     made
 }
 
+/// What was measured was drawn: some devices tell of a failure only to who reads.
+fn drawn(made: &Made) {
+    for target in made.large.into_iter().chain(made.small) {
+        assert_eq!(gpu::readback(target, [0, 0, 1, 1], &mut [0; 4], 4, &mut [0; abi::record::SIZE]), 0, "a target was lost");
+    }
+}
+
 /// The longest stream of `part` after `part` that is taken, up to `most` parts.
 fn largest(made: &Made, most: usize, part: &dyn Fn(&mut Vec<u32>, usize)) -> (usize, Vec<u32>) {
     let words = |count: usize| {
@@ -233,13 +240,14 @@ pub fn costliest(side: u32, wanted: Option<&str>) -> Duration {
             let began = Instant::now();
             let (error, sent) = gpu::submit(made.context, &words);
             let encoded = began.elapsed();
-            let (waited, _) = if error == 0 { gpu::wait(made.context, sent.fence, u64::MAX) } else { (error, Default::default()) };
+            let waited = if error == 0 { gpu::wait(made.context, sent.fence, u64::MAX).0 } else { error };
             times.push((began.elapsed(), encoded));
             if waited == -errno::ESTALE {
                 panic!("{count} {what}: the device was lost after {:?}", began.elapsed());
             }
             assert_eq!(waited, 0, "{what}");
         }
+        drawn(&made);
         times.sort();
         let (all, encoded) = times[1];
         slowest = slowest.max(all);
@@ -318,6 +326,7 @@ pub fn pipelines(side: u32) {
             assert_eq!(gpu::wait(made.context, fence, u64::MAX).0, 0);
             best = best.min(began.elapsed());
         }
+        drawn(&made);
         best.as_secs_f64() * 1e3 / f64::from(TURNS)
     };
     const TURNS: u32 = 16;
@@ -435,6 +444,7 @@ pub fn painted(side: u32) {
             assert_eq!(gpu::wait(made.context, fence, u64::MAX).0, 0);
             best = best.min(began.elapsed());
         }
+        drawn(&made);
         best.as_secs_f64() * 1e3 / f64::from(TURNS)
     };
     let edge = side as i32;

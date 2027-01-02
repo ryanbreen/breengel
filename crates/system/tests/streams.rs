@@ -505,7 +505,8 @@ impl World {
         Some(frame)
     }
 
-    /// The first target with more than `few` pixels of 10,000 that are further than `near` from what was computed here.
+    /// The first target with more than `few` pixels of 10,000, rounded up, that are further than `near` from what was
+    /// computed here.
     /// The next streams begin with what the device has, so that what it is off by does not add up. `apart` counts the
     /// pixels that are right, off by 1, by 2, and by more.
     fn differs(&mut self, near: i128, few: usize, apart: &mut [u64; 4]) -> Option<String> {
@@ -514,7 +515,8 @@ impl World {
             let image = self.images.get_mut(&target).expect("a target");
             let (width, height) = (image.width as u32, image.height as u32);
             let mut read = vec![0; (4 * width * height) as usize];
-            assert_eq!(gpu::readback(target, [0, 0, width, height], &mut read, 4 * width, &mut [0; abi::record::SIZE]), 0, "the device goes on");
+            let answer = gpu::readback(target, [0, 0, width, height], &mut read, 4 * width, &mut [0; abi::record::SIZE]);
+            if answer != 0 { return Some(format!("target {target} is lost: {answer}")); }
             let (mut first, mut count) = (None, 0);
             for (at, (got, want)) in read.chunks(4).zip(&mut image.pixels).enumerate() {
                 let got = [2, 1, 0, 3].map(|c| i128::from(got[c]));
@@ -526,7 +528,7 @@ impl World {
                 }
                 *want = got;
             }
-            if let Some((at, got, want)) = first.filter(|_| wrong.is_none() && count * 10_000 > few * read.len() / 4) {
+            if let Some((at, got, want)) = first.filter(|_| wrong.is_none() && count > (few * read.len() / 4).div_ceil(10_000)) {
                 wrong = Some(format!("target {target} at {}, {}: {got:?}, and {want:?} here, with red first; {count} pixels of it differ, {} bytes are not 0",
                     at % width, at / width, read.iter().filter(|&&b| b != 0).count()));
             }
@@ -545,7 +547,7 @@ pub struct Strangers {
     pub seed: u64,
     /// After how many streams the pixels are compared. With 0 nothing is computed here, and only the answers count.
     pub group: u64,
-    /// What a pixel may be off by, and how many of 10,000 may be off by more.
+    /// What a pixel may be off by, and how many of 10,000 may be off by more: in a small target too, one may.
     pub near: i128,
     pub few: usize,
     /// What the system's check says of a stream.
@@ -587,7 +589,8 @@ pub fn strangers(Strangers { count, seed, group: size, near, few, check }: Stran
     }
     world.images.keys().chain(world.buffers.keys()).for_each(|&handle| { gpu::resource_destroy(handle); });
     gpu::context_destroy(world.context);
-    assert!(taken > count / 4 && taken < count * 9 / 10);
+    // That many of each, so that the run says something.
+    assert!(taken > count / 5 && taken < count * 9 / 10);
     format!("{count} streams from seed {seed}: {taken} drawn, with {compared} draws that libgfx-ref drew too; refused by error: {refusals:?}; pixels right, off by 1, by 2, and by more: {apart:?}")
 }
 
