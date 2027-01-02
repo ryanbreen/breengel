@@ -559,6 +559,10 @@ impl Window {
     /// `read`, with a request for a frame when one was lost and its pause is over.
     fn events(&mut self, block: bool, timeout_ns: u64) -> Result<Vec<abi::WindowEvent>, Error> {
         let mut raw = self.read(block, timeout_ns)?;
+        // The widgets have the other look before the program hears of it.
+        if let Some(news) = raw.iter().rfind(|r| r.kind == window::more::kind::APPEARANCE) {
+            crate::look::appearance(news.pressed != 0);
+        }
         if self.again_ns() == 0 {
             self.asked = true;
             let mut again = <abi::WindowEvent as abi::Plain>::ZERO;

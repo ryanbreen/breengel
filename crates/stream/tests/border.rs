@@ -233,6 +233,16 @@ fn what_is_not_a_pixel_costs_too() {
     assert_eq!(overhead(&|words| { dot(words, TARGET); encode::copy(words, COLORED, [0, 0, 1, 1], OTHER, [0, 0]); dot(words, TARGET) }),
         Ok(5 * command + 3 * instance + 3 * pass));
 
+    // A blended draw that lies on an earlier one needs a copy of its own, for which a device leaves the target.
+    let over = |words: &mut Vec<u32>, x: i32| one(words, p::OVER, COLORED, [x, 0, x + 1, 1], &[x, 0, 0, 0]);
+    let blends = |f: &dyn Fn(&mut Vec<u32>)| after_begin(f).map(|plan| (plan.overhead - limits::COMMAND * u64::from(plan.commands) - limits::INSTANCE * plan.instances, plan.shared));
+    assert_eq!(blends(&|words| (0..60).for_each(|x| over(words, x))), Ok((pass, 1)), "a line of characters");
+    assert_eq!(blends(&|words| (0..60).for_each(|_| over(words, 0))), Ok((60 * pass, 60)));
+    assert_eq!(blends(&|words| { encode::clear(words, 0); over(words, 0) }), Ok((2 * pass, 1)));
+    assert_eq!(blends(&|words| { encode::copy(words, COLORED, [0, 0, 1, 1], TARGET, [0, 0]); over(words, 0) }), Ok((2 * pass, 1)));
+    assert_eq!(blends(&|words| { over(words, 0); encode::draw(words, p::SOLID, 0, &[[5, 0, 6, 1]]); over(words, 2); over(words, 5) }), Ok((2 * pass, 2)),
+        "what was drawn in between counts where a blended draw meets it");
+
     // The most changes of target that a stream can have, and the most commands that do nothing.
     let most = |part: &dyn Fn(&mut Vec<u32>, u64)| {
         let mut words = Vec::new();
@@ -245,6 +255,7 @@ fn what_is_not_a_pixel_costs_too() {
     };
     assert_eq!(most(&|words, i| dot(words, TARGET + i % 2)) / 2, 4031);
     assert_eq!(most(&|words, _| encode::copy(words, COLORED, [0, 0, 1, 1], TARGET, [0, 0])), 4062);
+    assert_eq!(most(&|words, i| match i { 0 => encode::begin(words, TARGET), 1..=5000 => over(words, 0), _ => () }), 4062);
     assert_eq!(most(&|words, i| encode::begin(words, TARGET + i % 2)), 1 << 19);
 }
 
