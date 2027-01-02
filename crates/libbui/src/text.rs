@@ -9,7 +9,9 @@
 //! ```
 //!
 //! Sizes are the look's (`theme.text`), in logical units; the size the user chose scales them.
-//! Until `set_font`, and for a character the user's font lacks, text is the pinned DejaVu Sans.
+//! Until `set_font`, and for a character the user's font lacks, text is the pinned DejaVu Sans. Letters that
+//! this lacks too, and scripts that need more than a glyph for each letter, are in a font of the system's
+//! (`world`), and a line with words from right to left has them where a reader looks for them.
 //! A font change reaches text at its next measure and draw; a widget that keeps measurements
 //! (a menu bar, a dialog, a picker) is laid out again by its app on `Event::FontChanged`.
 // The host reference renderer also loads this module by path.
@@ -19,10 +21,13 @@ pub use metrics::ScaledText;
 #[path = "text/runs.rs"]
 mod runs;
 pub use runs::Runs;
+#[path = "text/world.rs"]
+mod world;
 
-use alloc::{borrow::Cow, format, string::String, vec::Vec};
+use alloc::{borrow::Cow, format, string::String, sync::Arc, vec::Vec};
 use libgfx::{bitmap_font, color::Color, surface::Surface, ttf_font::{self, CachedFont, Font}};
 use crate::{rect::Rect, theme::Theme};
+use world::World;
 use breengel_system::slot::{Inherited, Slot};
 use core::sync::atomic::{AtomicU32, Ordering};
 
@@ -41,7 +46,7 @@ static SCALE: AtomicU32 = AtomicU32::new(1.0f32.to_bits());
 
 /// The user's font, and the height of its capitals in ems.
 struct UserFont { font: CachedFont, caps: f32 }
-struct Fonts { user: Option<UserFont>, pinned: Option<CachedFont> }
+struct Fonts { user: Option<UserFont>, pinned: Option<CachedFont>, world: World }
 
 impl UserFont {
     fn new(font: CachedFont) -> Self {
@@ -62,7 +67,7 @@ impl UserFont {
 fn round(v: f32) -> i32 { if v < 0.0 { -((0.5 - v) as i32) } else { (v + 0.5) as i32 } }
 
 impl Fonts {
-    const fn new() -> Self { Self { user: None, pinned: None } }
+    const fn new() -> Self { Self { user: None, pinned: None, world: World::new() } }
     fn pinned(&mut self) -> &mut CachedFont {
         self.pinned.get_or_insert_with(|| CachedFont::with_default_cache(Font::parse(SANS).expect("pinned DejaVu Sans")))
     }
@@ -85,14 +90,44 @@ impl Fonts {
             else { each(self.pinned(), part, across) }
         }
     }
+    /// `text` laid out, where it has more than the widgets' own fonts show with a glyph for each character.
+    fn line(&mut self, text: &str, size: f32) -> Option<Arc<world::Line>> {
+        if text.is_ascii() { return None; }
+        self.pinned();
+        let (user, pinned) = (self.user.as_ref(), self.pinned.as_ref());
+        let has = |c: char| user.is_some_and(|u| u.font.glyph_index(c) != 0) || pinned.is_some_and(|p| p.glyph_index(c) != 0);
+        if !world::is_needed(text, has) { return None; }
+        let mut world = core::mem::take(&mut self.world);
+        // What the widgets' own fonts have is asked before it is measured with them.
+        let own: alloc::collections::BTreeSet<char> = text.chars().filter(|&c| has(c)).collect();
+        let line = world.line(text, size, |c| own.contains(&c), |part| self.plain_width(part.as_bytes(), size));
+        self.world = world;
+        line
+    }
     /// The width of `text` at `size`, in the same units.
     fn width(&mut self, text: &[u8], size: f32) -> i32 {
+        match core::str::from_utf8(text).ok().and_then(|t| self.line(t, size)) {
+            Some(line) => line.width,
+            None => self.plain_width(text, size),
+        }
+    }
+    fn plain_width(&mut self, text: &[u8], size: f32) -> i32 {
         let mut width = 0;
         self.stretches(text, size, |font, part, _| width += ttf_font::text_width_bytes(font, part, size));
         width
     }
     /// Draw `text` at device `size` with the pinned font's em box starting at device (`x`, `y`).
-    fn draw(&mut self, fb: &mut Surface, text: &[u8], mut x: i32, y: i32, size: f32, c: Color) {
+    fn draw(&mut self, fb: &mut Surface, text: &[u8], x: i32, y: i32, size: f32, c: Color) {
+        let Some((text, line)) = core::str::from_utf8(text).ok().and_then(|t| Some((t, self.line(t, size)?))) else {
+            return self.draw_plain(fb, text, x, y, size, c);
+        };
+        let across = self.user.as_ref().map_or(0, |u| round((u.caps - CAPS) / 2.0 * size));
+        for piece in &line.pieces {
+            if piece.is_plain() { self.draw_plain(fb, text[piece.range.clone()].as_bytes(), x.saturating_add(piece.x), y, size, c); }
+            else { piece.draw(fb, x, y.saturating_add(across + round(ASCENT * size)), size, c); }
+        }
+    }
+    fn draw_plain(&mut self, fb: &mut Surface, text: &[u8], mut x: i32, y: i32, size: f32, c: Color) {
         self.stretches(text, size, |font, part, down| x += ttf_font::draw_text_bytes(fb, font, part, x, y + down, size, c));
     }
 }
@@ -108,7 +143,7 @@ fn with_fonts<R>(f: impl FnOnce(&mut Fonts) -> R) -> R {
             Inherited::Broken => None,
         };
         let user = user.map(|u| UserFont { font: CachedFont::with_default_cache(u.font.font().clone()), caps: u.caps });
-        Fonts { user, pinned: None }
+        Fonts { user, pinned: None, world: World::new() }
     });
     f(&mut fonts)
 }
@@ -120,6 +155,7 @@ pub fn set_font(font: Option<CachedFont>, size: f32) {
     let scale = if size.is_finite() { (size / PLAIN_SIZE).clamp(SCALES.0, SCALES.1) } else { 1.0 };
     let old = with_fonts(|fonts| {
         SCALE.store(scale.to_bits(), Ordering::Relaxed);
+        fonts.world.forget_lines();
         core::mem::replace(&mut fonts.user, font.map(UserFont::new))
     });
     drop(old);
@@ -135,6 +171,48 @@ pub fn text_width(text:&[u8],theme:&Theme)->i32 {text_width_at(text,theme.text.b
 pub fn text_width_at(text:&[u8],size:f32,theme:&Theme)->i32 {
     if theme.use_bitmap_font {bitmap_font::text_width(text) as i32}
     else {with_fonts(|fonts|fonts.width(text,em(size)))}
+}
+/// Where the characters of a text are on its line, which then is no row of glyphs from left to right.
+pub(crate) struct Edges {
+    /// Where each begins and ends. One that runs from right to left ends at the left.
+    pub characters: Vec<(i32, i32)>,
+    pub width: i32,
+    /// The line runs from right to left.
+    pub backward: bool,
+}
+impl Edges {
+    /// Where the caret is before character `i`: where the one before it ends.
+    pub fn caret(&self, i: usize) -> i32 {
+        let end = i.min(self.characters.len()).checked_sub(1).map(|k| self.characters[k].1);
+        end.or(self.characters.first().map(|c| c.0)).unwrap_or(0)
+    }
+    /// The character at `x`; or, `between` two, the boundary nearest to it.
+    pub fn at(&self, x: i32, between: bool) -> usize {
+        let far = |c: &(i32, i32)| (c.0.min(c.1) - x).max(x + 1 - c.0.max(c.1)).max(0);
+        let Some(i) = (0..self.characters.len()).filter(|&i| self.characters[i].0 != self.characters[i].1).min_by_key(|&i| far(&self.characters[i])) else { return 0 };
+        let (from, to) = self.characters[i];
+        i + usize::from(between && (x - from).abs() >= (x - to).abs())
+    }
+    /// What characters `range` cover: boxes from `.0` to `.1`, those that touch as one.
+    pub fn boxes(&self, range: core::ops::Range<usize>) -> Vec<(i32, i32)> {
+        let end = range.end.min(self.characters.len());
+        let mut all: Vec<(i32, i32)> = self.characters[range.start.min(end)..end].iter().map(|c| (c.0.min(c.1), c.0.max(c.1))).filter(|c| c.0 < c.1).collect();
+        all.sort_unstable();
+        all.dedup_by(|b, a| { let meet = b.0 <= a.1; if meet { a.1 = a.1.max(b.1); } meet });
+        all
+    }
+}
+/// The edges of `text` at logical em `size` and `scale`, or `None` where the width of what is before a character says where it is.
+pub(crate) fn edges(text: &str, size: f32, scale: i32, theme: &Theme) -> Option<Edges> {
+    if theme.use_bitmap_font { return None; }
+    let size = em(size) * scale as f32;
+    with_fonts(|fonts| {
+        let line = fonts.line(text, size)?;
+        let mut all = Vec::new();
+        for piece in &line.pieces { piece.edges(text, &mut |t| fonts.plain_width(t.as_bytes(), size), &mut all); }
+        all.sort_unstable();
+        Some(Edges { characters: all.into_iter().map(|e| (e.1, e.2)).collect(), width: line.width, backward: line.backward })
+    })
 }
 /// The logical height a line of body text takes: its em, or the bitmap font's cell.
 pub fn text_height(theme:&Theme)->i32 {

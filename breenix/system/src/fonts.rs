@@ -1,6 +1,10 @@
 //! The fonts that the system has, and where its settings are.
 
-use std::path::PathBuf;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+pub use crate::shared::font_file::{FontBytes, FontFile};
 
 const FOLDER: &str = "/usr/share/fonts";
 
@@ -18,6 +22,19 @@ pub fn mono() -> String {
 pub fn named(name: &str) -> Option<PathBuf> {
     let file = PathBuf::from(format!("{FOLDER}/{name}.ttf"));
     (!name.contains('/') && file.is_file()).then_some(file)
+}
+
+/// The fonts that may show `text`: all in the folder, in the order of their names.
+pub fn holding(_text: &str) -> Vec<FontFile> {
+    let mut all: Vec<FontFile> = std::fs::read_dir(FOLDER).into_iter().flatten().flatten().map(|f| FontFile { path: f.path(), name: String::new() }).collect();
+    all.retain(|f| f.path.extension().is_some_and(|e| e == "ttf" || e == "otf" || e == "ttc"));
+    all.sort_by(|a, b| a.path.cmp(&b.path));
+    all
+}
+
+/// The bytes of a font's file.
+pub fn open(path: &Path) -> io::Result<FontBytes> {
+    Ok(Arc::new(std::fs::read(path)?))
 }
 
 /// A file of the configuration that this session reads.

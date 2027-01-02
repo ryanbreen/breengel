@@ -8,4 +8,8 @@ description = "Widgets"
 [dependencies]
 libjson = { path = "../libjson" }
 libgfx = { path = "../libgfx" }
+libshape = { path = "../libshape" }
 breengel-system = { path = "../system" }
+
+[dev-dependencies]
+libimg = { path = "../libimg" }

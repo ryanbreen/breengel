@@ -39,6 +39,7 @@ A new system is a third crate with the same names. `crates/suite` then says whet
 | `clipboard::set`, `get` | text | the compositor's socket | `NSPasteboard` | `wl_data_device` and a pipe |
 | `drag::request` | drags, by the requests of [section 19.5](breengel.md#195-drags-between-windows-and-the-pointers-shape) | the compositor's socket | `NSDraggingSession` and `NSDraggingDestination` | `wl_data_device.start_drag`, with files as `text/uri-list` |
 | `fonts::display`, `mono`, `named`, `config_file` | files of fonts | `/usr/share/fonts` | the bundle's, and Core Text for a name | the program's own, and a walk of the system's folders for a name |
+| `fonts::holding`, `open` | the fonts that may show a letter, and the bytes of one | every font of `/usr/share/fonts` | Core Text's choice, and a mapped file | a walk of the system's folders, looking into each font |
 | `folders::places` | what a file picker offers | home folders | home folders and volumes | `user-dirs.dirs` and mounts |
 | `desktop::dark`, `keep_dark` | the user's light or dark | dark | the effective appearance | the desktop portal's `color-scheme` |
 | `local_time` | the zone, and 12 or 24 hours | the session's zone | `localtime_r` and the user's settings | `localtime_r` |

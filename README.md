@@ -4,7 +4,8 @@ BreenGL draws windows: shapes, text, pictures, and a set of widgets, all on the 
 [Breenix](https://github.com/ryanbreen/breenix), an operating system of its own, and a program made with it looks the same there and on
 macOS, to the pixel. Linux and FreeBSD are next, on Wayland.
 
-It is written in Rust with no third-party crate. It reads TrueType fonts, PNG, and BMP itself, and draws text from the outlines.
+It is written in Rust with no third-party crate. It reads fonts, PNG, and BMP itself, shapes text of any script, and draws it from
+the outlines.
 
 ## What works
 
@@ -35,6 +36,7 @@ one system.
 - `breengel`: windows, events, the clock, and fonts
 - `libbui`: buttons, fields, lists, menus, dialogs, and the look they share
 - `libgfx`: shapes, pictures, and text, with gradients, shadows, blurs, round clips, groups, and blend modes in `libgfx::paint`
+- `libshape`: [text of any script](docs/breengel.md#27-shaping-text-libshape), laid out without a window, from TrueType, PostScript, variable, and color fonts
 - `libimg`, `libfont`, and `libicon`: pictures, fonts, and icons
 - `bgl`: the device, as a [stream of commands](docs/stream.md)
 
@@ -49,9 +51,9 @@ not count there.
 cargo run --release -p breengel-suite
 ```
 
-This runs 238 cases: the 224 of Breenix's own suite whose answers are pixels, text, pictures, or widgets, and 14 for gradients, shadows, blurs, and the
+This runs 239 cases: the 224 of Breenix's own suite whose answers are pixels, text, pictures, or widgets, and 15 for gradients, shadows, blurs, and the
 rest of `libgfx::paint`, which Breenix does not have yet. It draws without a window and ends with a table. `--left-out` names the other 178, which only Breenix's window manager can answer. In the 224 every pixel has to be
-equal. In the 14 it has to be within the error that [the contract](docs/breengel.md#26-paints-glyphs-and-paths) states.
+equal. In the 15 it has to be within the error that [the contract](docs/breengel.md#26-paints-glyphs-and-paths) states.
 
 `cargo test` runs the tests of each library.
 

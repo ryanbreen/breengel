@@ -1109,7 +1109,66 @@ pixel's three parts have one edge for all three.
 The glyphs of all fonts are kept in pages of 1024 x 1024 pixels, 16 at most, which is 64 MiB. When all are full, the page that was not used for the longest time
 is emptied. A glyph larger than 256 pixels is not kept. It is drawn as a path.
 
+Where a font has colors, as one of emoji does, a glyph is drawn in them, and the color of the text is only what the font leaves to it. Such a glyph is drawn
+once for its size and kept as a picture, up to 32 MiB of them.
+
 ### 26.5 Paths
 
 `fill_path` fills contours of lines and curves, by the nonzero or the even-odd rule, with any fill and any style. A curve is cut into lines that are no farther than 0.04 of
 a pixel from it, and the coverage is the area. A large path is made in tiles of 32 x 32 pixels along its edges, and what is inside is drawn without coverage.
+
+## 27. Shaping text (`libshape`)
+
+`libshape` says which glyphs a text becomes and where they go. It has no window, no device, and no unsafe code, so a layout asks it for widths where it
+likes. `libgfx::glyphs` draws what it gives (section 26.4).
+
+```rust
+let face = Face::parse(bytes, 0)?;                                  // or Face::over, for bytes that are mapped
+let levels = Levels::new(text, None);                               // which way each part runs
+for run in levels.runs(text) {                                      // one direction and one script
+    let plan = Plan::new(&face, run.script, language("ar"), run.is_backward(), &[]);
+    plan.shape(&text[run.range], &mut glyphs);                      // id, cluster, advance, x, and y
+}
+let order = levels.line(text, line);                                // the parts of a line from left to right
+```
+
+### 27.1 Fonts
+
+A `Face` is one font of a file: TrueType outlines (`glyf`) or PostScript's (`CFF ` and `CFF2`), alone or in a collection, and varied along its axes
+(`fvar`, `avar`, `gvar`, `HVAR`, and `MVAR`). Its colors are those of `COLR` of both versions with `CPAL`, or pictures in `sbix` or `CBDT`. Everything that
+it gives is in the font's own units, where y goes up.
+
+A font may be damaged or made to do harm. What is wrong in one glyph or one rule leaves out that glyph or rule. Work is bounded: how deep rules and parts of
+glyphs may refer to others, how many glyphs a text may grow to, and how many steps one text or one glyph may take. Past a bound the text stays as it is so far.
+
+### 27.2 Scripts
+
+| Scripts | How |
+| --- | --- |
+| Latin, Greek, Cyrillic, and all that are not below | ligatures, kerning, and marks, from `GSUB`, `GPOS`, and `kern`. Marks without a rule are put over and under their letters |
+| Arabic, Syriac, and the others whose letters join | the forms of each letter by what is beside it, from Unicode's joining types |
+| Hebrew | points in the order that fonts expect, and letters with points where a font has them whole |
+| Devanagari, Bengali, Gurmukhi, Gujarati, Odia, Tamil, Telugu, Kannada, and Malayalam | syllables, with the half forms, the forms below and after, the reph, and the vowel signs moved to where they are read |
+| Khmer, Burmese, Tibetan, Sinhala, and the scripts of the Universal Shaping Engine | syllables of their own |
+| Thai and Lao | the vowel sign that is written in two parts, and the order of tone marks |
+| Korean | syllables from their letters, and back where a font has only these |
+
+A font with Apple's tables is shaped by `morx`, and its glyphs are placed by `kerx` and `trak`, since such a font was made for them.
+
+`Levels` is the Unicode Bidirectional Algorithm (UAX #9), and it passes both of Unicode's test files. `scripts` is UAX #24, and `emoji` finds
+the parts of a text that are pictures (UTS #51). Breaking lines is the caller's, as is the choice of a font.
+
+### 27.3 Beside Core Text
+
+`crates/system/tests/core_text.rs` shapes the names of languages, countries, scripts, and currencies in each language that macOS knows with the fonts of a Mac,
+and compares glyphs, places, widths, and outlines with Core Text's from the same font. Of about 120 fonts, with 822 to 6,022 words each, most have every word
+alike. The least alike are 97.5% for some Latin fonts that have no rules for marks, 97.6% for Kharoshthi, and 98.3% to 99.8% for about a dozen others. Made words of
+any letters in any order, which no language has, are alike in 97% and more for Devanagari, Khmer, Burmese, and Thai. What is known to differ: the width of Tibetan
+stacks for which a font has no ligature, in one font, and the places of some points over Hebrew letters that Unicode has for compatibility.
+
+### 27.4 In the widgets
+
+The text of `libbui` comes here by itself where its own fonts do not show it: for letters that they lack, for scripts that have to be shaped, and for emoji of several
+characters. `fonts::holding` names the system's font for a letter. Such a stretch has whole pixels for its width and stands on the baseline of the text beside it. A line with words
+from right to left has them in the order in which they are read, and a field puts its caret, its selection, and a press there. Everything else is drawn as section
+8.3 says. A system without `gpu::PAINTS` shows a box for a letter that it lacks, as before.

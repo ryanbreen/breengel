@@ -34,6 +34,7 @@ displays. They were typed in as numbers early in Breenix, and the commit does no
 | --- | --- |
 | `stream` | the contract, and the numbers of Breenix's own command stream |
 | `libgfx/src/paint.rs`, `libgfx/src/glyphs.rs`, `libgfx/src/matrix.rs`, `libgfx-ref/src/paint.rs` | W3C's CSS Images, CSS Backgrounds and Borders, CSS Transforms, and Compositing and Blending, and the formulas in [stream.md](stream.md) |
+| `libshape` | the OpenType specification with Microsoft's pages on each script, the Unicode Standard's annexes 9 and 24 and its report 51, Adobe's technical notes 5176 and 5177, and Apple's TrueType Reference Manual. Core Text was run beside it, as a program whose answers can be measured |
 | `system` | Apple's reference pages and the names and numbers in its headers, for Metal, AppKit, Core Text, Core Graphics, Core Foundation, and the Objective-C runtime |
 | `system/src/mac/pipelines.metal` | the formulas in [stream.md](stream.md) |
 | `breenix/system` | Breenix's calls. Its clipboard, drags, and local time come from Breenix's `libclipboard` and `breengel` |
@@ -47,6 +48,7 @@ What was left behind in Breenix: its drivers, the numbers of its devices, its ke
 | Files | From | License |
 | --- | --- | --- |
 | `fonts/DejaVuSans.ttf`, `fonts/DejaVuSansMono.ttf` | the DejaVu fonts, unchanged | `fonts/LICENSE-DejaVu`: free to use and to pass on with that text. A bundle carries it |
+| `crates/libshape/src/unicode.bin` | made by `crates/libshape/unicode.py` from the Unicode Character Database 17.0 | `crates/libshape/LICENSE-UNICODE`: free to use and to pass on with that text |
 | `testdata/breengel/png/*.png` | PngSuite, by Willem van Schaik | free for any purpose, with the notice in `testdata/breengel/png/LICENSE` |
 | `testdata/breengel/png/*.bgra` | those pictures, decoded by another decoder | the same |
 | `testdata/breengel/inflate/` | made for the suite | CC0 1.0 |

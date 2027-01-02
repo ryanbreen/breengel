@@ -13,6 +13,7 @@ pub mod local_time;
 pub mod window;
 mod shared {
     pub mod counting;
+    pub mod font_file;
     pub mod memory;
     pub mod more;
     pub mod slot;

@@ -29,7 +29,7 @@ Breenix's top folder with `--manifest-path`.
 In Breenix:
 
 1. Remove `libs/` `bgl`, `breengel`, `console-font`, `libbui`, `libclipboard`, `libfont`, `libgfx`, `libgfx-pixel`, `libgfx-ref`, `libicon`,
-   `libimg`, `libimg-encode`, `libjson`, and `libpixcheck`, and make the links above. Ignore `breengel` as `guskit` is ignored where a
+   `libimg`, `libimg-encode`, `libjson`, and `libpixcheck`, and make the links above, with one more for `libshape`, which Breenix does not have yet. Ignore `breengel` as `guskit` is ignored where a
    script lists files.
 2. In the `Cargo.toml` at the top, take `libs/libclipboard` out of `members`, and add `breengel`, `libs/system`, `libs/breengel`, `libs/bgl`,
    `libs/libbui`, and `libs/libclipboard` to `exclude`. Add `breengel-system = { path = "libs/system" }` to `dev-dependencies`, and with its own path to
