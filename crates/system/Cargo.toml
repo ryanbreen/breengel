@@ -13,6 +13,8 @@ libgfx-ref = { path = "../libgfx-ref" }
 libshape = { path = "../libshape" }
 libgfx = { path = "../libgfx" }
 libimg = { path = "../libimg" }
+breengel = { path = "../breengel" }
+libbui = { path = "../libbui" }
 
 [[test]]
 name = "appkit"

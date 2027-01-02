@@ -50,7 +50,7 @@ use libbui::{InputState, Key, KeyInput, Theme};
 use libgfx::surface::Surface;
 use libgfx::ttf_font::CachedFont;
 
-use crate::event::{buttons, Delivered, Event, Modifiers, Phase};
+use crate::event::{buttons, Act, Delivered, Event, Modifiers, Phase};
 use crate::window::{Handled, Window};
 
 /// What the runner tells an app. Positions are logical and window-local.
@@ -129,6 +129,13 @@ pub trait App {
     /// as `UiEvent::Wheel`.
     fn fine_scroll(&self) -> bool {
         false
+    }
+    /// A program that reads the screen, such as VoiceOver, asks the node with this key of `tree` for something.
+    /// An app that does it says what came of it. With `None`, which is the answer of an app that leaves this out, the
+    /// runner does what a user would: it presses the middle of what shows of the node, and for a step it gives the keyboard
+    /// to the stop there and presses an arrow.
+    fn act(&mut self, _key: &str, _act: Act, _ui: &mut Ui) -> Option<Handled> {
+        None
     }
 }
 
@@ -474,6 +481,35 @@ impl<'a, A: App> Runner<'a, A> {
         self.send(&UiEvent::Key(*key))
     }
 
+    /// What somebody asks of a node, done by the app, or as the user would do it.
+    fn act(&mut self, key: &str, act: Act) -> Handled {
+        if let Some(handled) = self.app.act(key, act, &mut self.ui) {
+            self.changed |= handled == Handled::Redraw;
+            return handled;
+        }
+        let tree = self.app.tree();
+        let Some([x, y, w, h]) = tree.children.iter().find(|node| node.key == key).and_then(crate::spoken::visible) else { return Handled::NoChange };
+        let scale = self.ui.scale as i32;
+        let (x, y) = ((x + w / 2) as i32, (y + h / 2) as i32);
+        if act == Act::Press {
+            let there = self.ui.pointer;
+            for held in [false, true, false] {
+                self.pointer(x * scale, y * scale, held);
+            }
+            // The user's own pointer is where it was.
+            return self.pointer(there.0 * scale, there.1 * scale, false);
+        }
+        let stop = self.ui.focus.at(x, y);
+        if let Some(stop) = stop.filter(|&stop| self.ui.focus.focused() != Some(stop) && self.ui.focus.focus(stop)) {
+            self.send(&UiEvent::Focus(Some(stop)));
+        }
+        match act {
+            Act::Increment => self.send(&UiEvent::Key(KeyInput::new(Key::Right))),
+            Act::Decrement => self.send(&UiEvent::Key(KeyInput::new(Key::Left))),
+            _ => Handled::NoChange,
+        }
+    }
+
     fn close(&mut self) -> Handled {
         if self.app.close() {
             self.ui.quit = true;
@@ -577,6 +613,7 @@ impl<'a, A: App> Runner<'a, A> {
                 let address = core::mem::take(&mut self.opening);
                 self.send(&UiEvent::OpenAddress(&String::from_utf8_lossy(&address)))
             }
+            Event::Act { key, act } => self.act(key, *act),
             Event::Menu { action } => self.send(&UiEvent::Menu(*action)),
             Event::KeyPress { text, repeat, .. } => {
                 if !repeat {

@@ -32,6 +32,7 @@
 #![forbid(unsafe_code)]
 
 mod window;
+mod spoken;
 mod tree_commit;
 mod event;
 mod clipboard;
@@ -52,7 +53,7 @@ pub mod tree;
 pub mod tree_page;
 
 pub use window::Window;
-pub use event::{buttons, keys, Delivered, Event, Modifiers, Phase};
+pub use event::{buttons, keys, Act, Delivered, Event, Modifiers, Phase};
 /// What is the system's own, for a program that needs more of it than this crate passes on.
 pub use breengel_system as system;
 pub use window::{Acquired, Committed, Handled};

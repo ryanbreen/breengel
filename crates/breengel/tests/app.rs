@@ -1,7 +1,7 @@
 //! The app runner's loop, driven with window events and no window.
 use breengel::app::{App, Next, Runner, Ui, UiEvent};
 use breengel::tree::{Node, Role, Tree};
-use breengel::{buttons, keys, Delivered, Event, Handled, Modifiers, Surface, Theme};
+use breengel::{buttons, Act, keys, Delivered, Event, Handled, Modifiers, Surface, Theme};
 use breengel_system::input::abi::derived_serial;
 use libbui::shortcut::Shortcut;
 use libbui::widget::menu_bar::{Menu, MenuItem};
@@ -17,6 +17,7 @@ struct Notes {
     own_keys: bool,
     stops: Vec<Rect>,
     menus: bool,
+    nodes: Vec<Node>,
 }
 
 impl App for Notes {
@@ -57,7 +58,10 @@ impl App for Notes {
             key: "notes".into(), parent: None, role: Role::Window, name: "Notes".into(), value: "".into(),
             bounds: [0; 4], clip: [0; 4], flags: Vec::new(),
         };
-        Tree { root, children: Vec::new() }
+        Tree { root, children: self.nodes.clone() }
+    }
+    fn act(&mut self, key: &str, act: Act, _: &mut Ui) -> Option<Handled> {
+        (key == "notes/own").then(|| { self.log.push(format!("{act:?} {key}")); Handled::NoChange })
     }
     fn close(&mut self) -> bool {
         self.saved
@@ -107,6 +111,22 @@ fn an_address_comes_whole() {
         runner.deliver(&event(serial, Event::OpenAddress { address: address.into(), whole }));
     }
     assert_eq!(app.log[1..], ["address https://example.com/a", "address http://b/"]);
+}
+
+#[test]
+fn what_a_screen_reader_asks_is_done_as_the_user_would() {
+    let node = |key: &str, bounds: [i64; 4]| Node {
+        key: key.into(), parent: None, role: Role::Button, name: "".into(), value: "".into(),
+        bounds, clip: [0, 0, 100, 100], flags: Vec::new(),
+    };
+    let nodes = vec![node("notes/a", [10, 10, 20, 10]), node("notes/own", [0; 4]), node("notes/half", [80, 50, 40, 10]), node("notes/out", [200, 0, 10, 10])];
+    let mut app = Notes { nodes, stops: vec![Rect::new(10, 10, 20, 10)], ..Notes::default() };
+    let mut runner = started(&mut app);
+    for (serial, key, act) in [(1, "notes/a", Act::Focus), (2, "notes/a", Act::Press), (3, "notes/own", Act::Press), (4, "notes/half", Act::Press),
+        (5, "notes/out", Act::Press), (6, "notes/gone", Act::Press)] {
+        runner.deliver(&event(serial, Event::Act { key: key.into(), act }));
+    }
+    assert_eq!(app.log[1..], ["focus Some(0)", "press 20,15", "release 20,15", "Press notes/own", "press 90,55", "release 90,55"]);
 }
 
 #[test]

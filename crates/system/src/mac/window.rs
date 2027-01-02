@@ -12,7 +12,7 @@ use super::objc::{pool, string, Id, Own, Point, Rect, Size, NIL};
 use super::queue::Queue;
 use super::runloop::{default_mode, Alarm, Watched};
 use super::ui_clock::real_now_ns as now_ns;
-use super::{desktop, gpu, menu, turns, view};
+use super::{desktop, gpu, menu, tree, turns, view};
 use crate::basic::{errno::Errno, error::Error, io::{self, PollFd}};
 
 /// The words in which windows are spoken of.
@@ -51,6 +51,7 @@ pub(super) struct Win {
     pub caret: abi::Rect,
     pub typing: super::keying::Typing,
     menus: Vec<more::MenuList>,
+    pub shown_tree: tree::Shown,
     /// The last tick of the screen and the time between two, in nanoseconds.
     pub tick: u64,
     pub period: u64,
@@ -77,7 +78,7 @@ pub(super) struct App {
     ending: Ending,
     /// What belonged to windows that are closed. AppKit may be inside one of their calls still, so
     /// they live until it is back in its own loop.
-    gone: Vec<Own>,
+    pub gone: Vec<Own>,
 }
 
 /// Whether the program was asked to end, and whether AppKit waits for what it decides.
@@ -261,15 +262,15 @@ fn start() -> Result<(), Error> {
 
 // ── The program's side ───────────────────────────────────────────────────────────────────────────
 
-/// The pages that a test reads a window's tree from. A Mac has none.
+/// The pages that a test reads a window's tree from. A Mac has none: its programs read `show_tree`'s elements.
 pub struct Trees;
 impl Trees {
     pub fn of(_window: &abi::Create) -> Result<Self, Error> {
         Ok(Self)
     }
-    /// How many readers the window's tree has.
+    /// How many readers the window's tree has: one, as soon as another program has asked for it.
     pub fn readers(&self) -> u64 {
-        0
+        tree::read().into()
     }
     /// The bytes of a page.
     pub fn page_len(&self) -> usize {
@@ -316,7 +317,7 @@ pub fn create(width: u32, height: u32, _buffers: u32, _tree_kib: u32) -> Result<
             id: app.ids, window, view, layer: layer.clone(), frames: Frames::new(target, (width, height)), scale,
             queue, commit: 0, pixels: 0, meta: abi::Meta::ZERO,
             ordered: false, covered: false, minimized: false, focused: false, shown: (0, 0), together: false,
-            cursor: 0, fine: false, owed: (0.0, 0.0), caret: abi::Rect::default(), typing: Default::default(), menus: Vec::new(), tick: 0, period: 0, link: None, frame_asked: 0,
+            cursor: 0, fine: false, owed: (0.0, 0.0), caret: abi::Rect::default(), typing: Default::default(), menus: Vec::new(), shown_tree: Default::default(), tick: 0, period: 0, link: None, frame_asked: 0,
         });
         (app.ids, app.windows.len())
     }).expect("started above");
@@ -372,8 +373,8 @@ pub fn destroy(id: u64) -> Result<u64, Error> {
         msg![gone.window.id(), "orderOut:", NIL];
         msg![gone.window.id(), "close"];
     });
-    let Win { window, view, layer, link, frames, .. } = gone;
-    with_app(|app| app.gone.extend([window, view, layer].into_iter().chain(link)));
+    let Win { window, view, layer, link, frames, shown_tree, .. } = gone;
+    with_app(|app| app.gone.extend([window, view, layer].into_iter().chain(link).chain(shown_tree.objects())));
     go_around();
     frames.all().for_each(|target| _ = gpu::resource_destroy(target));
     Ok(0)
@@ -653,6 +654,14 @@ pub(super) fn show_menus(view: Id) {
     let menus = with_view(view, |w| w.menus.clone());
     with_app(|app| app.menus = menus);
     go_around();
+}
+
+/// What the window shows with its next frame, each element after its parent, for programs that read the screen.
+/// It is worth making only while `Trees::readers` is not 0.
+pub fn show_tree(id: u64, elements: Vec<more::Element>) -> Result<(), Error> {
+    let view = with(id, |w| w.view.clone())?;
+    pool(|| tree::show(view.id(), elements));
+    Ok(())
 }
 
 /// The program has no use for the key press of this number, which had Command held: the menus get it.

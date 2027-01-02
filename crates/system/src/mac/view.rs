@@ -11,7 +11,7 @@ use std::sync::OnceLock;
 use super::keying::{Out, Typing, NOWHERE};
 use super::objc::{pool, string, text, to_array, ClassBuilder, Id, NsRange, Own, Point, Rect, Sel, Size, NIL};
 use super::window::{ask_again, ask_to_end, catch_up, event, show_menus, with_app, with_view, Answer};
-use super::{desktop, drag, keys, menu, turns};
+use super::{desktop, drag, keys, menu, tree, turns};
 use crate::shared::more;
 use crate::window_abi::{button, cursor_shape, event_kind as kind, modifier, WindowEvent, EVENT_NUM_LOCK, EVENT_REPEAT};
 
@@ -689,7 +689,7 @@ extern "C" fn drag_ended(view: Id, _: Sel, _: Id, _: Point, _: usize) {
 
 // ── The classes ──────────────────────────────────────────────────────────────────────────────────
 
-extern "C" fn yes(_: Id, _: Sel) -> bool {
+pub(super) extern "C" fn yes(_: Id, _: Sel) -> bool {
     true
 }
 extern "C" fn no(_: Id, _: Sel) -> bool {
@@ -775,7 +775,7 @@ pub(super) fn class() -> Id {
             "draggingSession:sourceOperationMaskForDraggingContext:" c"Q@:@q" drag_operations;
             "draggingSession:endedAtPoint:operation:" c"v@:@{CGPoint=dd}Q" drag_ended;
         ];
-        menu::actions(class).register() as usize
+        tree::answers(menu::actions(class)).register() as usize
     }) as Id
 }
 

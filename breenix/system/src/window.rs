@@ -88,6 +88,11 @@ pub fn set_menus(_id: u64, _menus: Vec<more::MenuList>) -> Result<(), Error> {
     Ok(())
 }
 
+/// Nothing to do: a window's trees are in its pages (`Trees`).
+pub fn show_tree(_id: u64, _elements: Vec<more::Element>) -> Result<(), Error> {
+    Ok(())
+}
+
 /// The compositor asks a window to close, and waits for no answer.
 pub fn stay() {}
 

@@ -334,6 +334,10 @@ impl Window {
         }
         if let (Some(h), Some(tree)) = (&self.held, &self.semantic_tree) {
             let readers = self.tree_reader_count();
+            if readers != 0 && self.trees.page_len() == 0 {
+                window::show_tree(self.id, crate::spoken::elements(tree))?;
+            }
+            let readers = if self.trees.page_len() == 0 { 0 } else { readers };
             crate::tree_commit::serialize_for_commit(readers, &mut self.tree_serializations, || {
                 tree.write(self.trees.page(h.info.buffer)).map(|_| ())
             }).map_err(|_| Error::Os(Errno::EINVAL))?;

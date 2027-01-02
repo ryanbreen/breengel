@@ -4,7 +4,7 @@
 //! `Event::Unknown`.
 
 use breengel_system::window::abi::{self, event_kind, modifier, WindowEvent};
-use breengel_system::window::more::{kind as more, phase};
+use breengel_system::window::more::{act, kind as more, phase};
 
 /// Linux key codes (`KeyPress`/`KeyRelease` `keycode`) the apps match on.
 pub mod keys {
@@ -137,10 +137,25 @@ pub enum Event {
     Open { path: Vec<u8>, whole: bool },
     /// The system hands over an address that the program said it opens. `whole` is as in `Open`.
     OpenAddress { address: String, whole: bool },
+    /// Another program reads what the window shows from now on. It has the tree of each frame.
+    TreeRead,
+    /// Such a program, as VoiceOver, asks the element with this key for something.
+    Act { key: String, act: Act },
     /// The user chose the item with this action from the menus of `Window::set_menus`.
     Menu { action: u16 },
     /// A kind Breengel does not know.
     Unknown { kind: u16 },
+}
+
+/// What a program that reads the screen can ask an element for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Act {
+    Press,
+    /// A step up, for a slider.
+    Increment,
+    Decrement,
+    /// To take the keyboard.
+    Focus,
 }
 
 /// Where a movement on a touchpad stands.
@@ -238,6 +253,13 @@ impl Event {
             more::FULL_SCREEN => Event::FullScreen { full: raw.pressed != 0 },
             more::OPEN => Event::Open { path: raw.text().to_vec(), whole: raw.flags & 1 == 0 },
             more::OPEN_ADDRESS => Event::OpenAddress { address: text, whole: raw.flags & 1 == 0 },
+            more::READ => Event::TreeRead,
+            more::ACT => Event::Act { key: text, act: match raw.button {
+                act::INCREMENT => Act::Increment,
+                act::DECREMENT => Act::Decrement,
+                act::FOCUS => Act::Focus,
+                _ => Act::Press,
+            } },
             more::MENU => Event::Menu { action: raw.button as u16 },
             kind => Event::Unknown { kind },
         }

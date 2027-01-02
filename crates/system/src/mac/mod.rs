@@ -17,6 +17,7 @@ pub mod local_time;
 mod menu;
 mod queue;
 mod runloop;
+mod tree;
 mod turns;
 pub mod ui_clock;
 mod view;

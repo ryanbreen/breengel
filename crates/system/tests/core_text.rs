@@ -27,6 +27,10 @@ struct Point {
 }
 #[repr(C)]
 #[derive(Clone, Copy)]
+struct Area([Point; 2]);
+
+#[repr(C)]
+#[derive(Clone, Copy)]
 struct Span {
     at: isize,
     len: isize,
@@ -63,7 +67,7 @@ unsafe extern "C" {
     fn CGColorSpaceCreateWithName(name: Ref) -> Ref;
     fn CGBitmapContextCreate(data: *mut c_void, w: usize, h: usize, bits: usize, stride: usize, space: Ref, info: u32) -> Ref;
     fn CGContextSetRGBFillColor(c: Ref, r: f64, g: f64, b: f64, a: f64);
-    fn CGContextFillRect(c: Ref, rect: [f64; 4]);
+    fn CGContextFillRect(c: Ref, rect: Area);
     fn CGContextSetTextPosition(c: Ref, x: f64, y: f64);
     fn CGContextSetShouldSmoothFonts(c: Ref, smooth: bool);
     fn CGContextSetShouldSubpixelPositionFonts(c: Ref, yes: bool);
@@ -561,7 +565,7 @@ fn words_look_as_core_text_draws_them() {
             let space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
             let c = CGBitmapContextCreate(drawn.as_mut_ptr().cast(), W, H, 8, W * 4, space, 2 | 2 << 12);
             CGContextSetRGBFillColor(c, 1.0, 1.0, 1.0, 1.0);
-            CGContextFillRect(c, [0.0, 0.0, W as f64, H as f64]);
+            CGContextFillRect(c, Area([Point::default(), Point { x: W as f64, y: H as f64 }]));
             CGContextSetRGBFillColor(c, 0.0, 0.0, 0.0, 1.0);
             CGContextSetShouldSmoothFonts(c, false);
             CGContextSetShouldSubpixelPositionFonts(c, true);

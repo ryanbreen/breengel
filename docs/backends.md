@@ -36,6 +36,7 @@ A new system is a third crate with the same names. `crates/suite` then says whet
 | the events `OPEN` and `OPEN_ADDRESS` | files and addresses that the system hands over | none | `application:openURLs:`, and the bundle says which | the arguments, by the `Exec` and `MimeType` of a `.desktop` file |
 | `window::set_full_screen` | | none | the green button's own | `xdg_toplevel.set_fullscreen` |
 | `window::Trees` | the tree that a test reads a window by | shared pages | none | none |
+| `window::show_tree`, and the events `READ` and `ACT` | [the same tree for programs that read the screen](breengel.md#294-for-programs-that-read-the-screen) | none | objects of `NSAccessibilityElement` | AT-SPI, over D-Bus |
 | keys | Linux's key codes, with the text that each makes ([below](#keys-and-text)) | the compositor's layout, which sends the text again on its own | `NSEvent`, through a table of key codes, and the input context | `wl_keyboard`'s codes are these. The text comes from its XKB keymap, which BreenGL would have to read |
 | `window::leave` | a key with Command that the program did not take | nothing: the compositor has its own before the program | the menu bar gets it | nothing |
 | `clipboard::set`, `get` | text | the compositor's socket | `NSPasteboard` | `wl_data_device` and a pipe |

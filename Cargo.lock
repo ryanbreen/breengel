@@ -75,7 +75,9 @@ dependencies = [
 name = "breengel-system"
 version = "0.1.0"
 dependencies = [
+ "breengel",
  "breengel-stream",
+ "libbui",
  "libgfx",
  "libgfx-ref",
  "libimg",

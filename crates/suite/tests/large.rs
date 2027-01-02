@@ -8,7 +8,7 @@
 use std::time::Instant;
 
 use libbui::{drawing, widget, Theme};
-use libgfx::blit::{self, Source};
+use libgfx::blit;
 use libgfx::color::Color;
 use libgfx::surface::{Format, Rect, Surface};
 use libgfx::symbols::Symbol;

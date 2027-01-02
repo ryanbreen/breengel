@@ -1228,3 +1228,31 @@ While an input method composes, `UiEvent::Marked` has the text that it shows, wi
 caret. The text that comes of it is a `UiEvent::Key`. `Ui::set_caret` says where in the window text goes in, and the input method's list opens beside that
 place. `TextField` has `set_marked` and `caret` for both. A program that shows text of its own draws the marked text there, and sets the caret after
 each event that moves it: also when the page scrolls under it.
+
+### 29.4 For programs that read the screen
+
+`App::tree` says what the window shows: each part with its role, its name, its value, its place, and its state. On macOS that is
+also what VoiceOver gets, and every other program that the user lets read the screen. A program has nothing more to do for it.
+
+Nothing is made of a tree before somebody asks. The first question gives the program a turn at once (`Event::TreeRead`), so that the
+answer is whole. From then on each frame brings its tree, and what changed is announced: a name, a value, the keyboard's place, a selection, and
+what came or went. A node keeps its object for as long as its key stays, so a key has to stay with what it names.
+
+| Role | What macOS is told | What can be asked of it |
+| --- | --- | --- |
+| `Button`, `Link`, `Menuitem`, `Listitem` | `AXButton`, `AXLink` with its address from the value, `AXMenuItem`, `AXStaticText` | to be pressed |
+| `Checkbox`, `Switch`, `Radio`, `Tab` | `AXCheckBox`, and with `AXSwitch`; `AXRadioButton`, and with `AXTabButton`: 0, 1, or 2 for neither | to be pressed |
+| `Slider` | `AXSlider` with its value, its least, and its most | a step up or down |
+| `Textfield`, `Terminal` | `AXTextField`, `AXTextArea`, with the text and the selection. Of a secret only its length | the keyboard |
+| `Label`, `Text`, `Status` | `AXStaticText`, which says the value, or the name where there is none | |
+| `Page`, `Heading`, `Group` | `AXWebArea`, `AXHeading` with its level from the value, `AXGroup` | |
+| `List`, `Tablist`, `Menu`, `Menubar` | `AXList`, `AXTabGroup`, `AXMenu`, `AXToolbar` | |
+| `Image`, `Progressbar`, `Scrollbar`, `ScrollThumb`, `Splitter`, `Tooltip` | `AXImage`, `AXProgressIndicator` from 0 to 1, `AXScrollBar`, `AXValueIndicator`, `AXSplitter`, `AXHelpTag` | |
+| `Window`, `Canvas`, `Dialog` | the window itself, and `AXGroup` for the other two | |
+
+What is asked for comes to `App::act` with the node's key. An app that leaves that out gets what a user's hand would do: a press in the middle of
+what shows of the node, or the keyboard for the stop that is there, and an arrow for a step. A dimmed node takes nothing.
+
+A page of text gives a `Page` with a `Heading`, `Text`, or `Link` for each part that it lays out, in reading order. Two things are not there yet: the
+place of each letter, which VoiceOver's own cursor in a text would show, and the search for the next heading or link that it
+offers in a page of the web.

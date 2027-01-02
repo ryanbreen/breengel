@@ -32,6 +32,56 @@ pub mod kind {
     pub const OPEN_ADDRESS: u16 = 73;
     /// The beginning of a text that `MARKED` ends, or the next piece of it.
     pub const MARKED_PART: u16 = 74;
+    /// From now on a program reads what the window shows (`window::show_tree`).
+    pub const READ: u16 = 75;
+    /// Somebody asks an element of `window::show_tree` for something, one of `act` in `button`: its key in `text`.
+    pub const ACT: u16 = 76;
+}
+
+/// What an element can be asked for.
+pub mod act {
+    pub const PRESS: u32 = 1;
+    pub const INCREMENT: u32 = 2;
+    pub const DECREMENT: u32 = 3;
+    /// To take the keyboard.
+    pub const FOCUS: u32 = 4;
+}
+
+/// Something that a window shows, for a program that reads the screen, such as VoiceOver. The places are in
+/// device pixels of the window.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Element {
+    /// Its own in the window, and the same in every frame. One of more than 240 bytes takes no `kind::ACT`.
+    pub key: String,
+    /// Where its parent is in the list, before it. `None` is the window.
+    pub parent: Option<usize>,
+    /// What it is, by `libbui`'s names.
+    pub role: &'static str,
+    pub name: String,
+    pub value: Said,
+    /// The least and the most that a number can be.
+    pub range: Option<(f64, f64)>,
+    pub bounds: crate::window_abi::Rect,
+    /// The part of it that can be seen.
+    pub shown: crate::window_abi::Rect,
+    pub enabled: bool,
+    pub focused: bool,
+    pub selected: bool,
+    pub expanded: Option<bool>,
+    /// What is selected in a text, in bytes, or where the caret is.
+    pub selection: Option<(usize, usize)>,
+}
+
+/// An element's value.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub enum Said {
+    #[default]
+    Nothing,
+    Text(String),
+    /// Of a control that is on or off: 1 or 0, and 2 for neither. Of a heading: its level.
+    Number(f64),
+    /// A secret of so many characters.
+    Secret(usize),
 }
 
 /// One of a window's menus, for a system that shows them in a bar of its own.
