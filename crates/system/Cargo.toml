@@ -27,3 +27,7 @@ harness = false
 [[test]]
 name = "shut_off"
 harness = false
+
+[lints.rust]
+# tests/costs.rs is built for Breenix too, in its suite.
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(target_os, values("breenix"))'] }

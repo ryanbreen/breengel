@@ -1,11 +1,11 @@
 //! How long the device takes for the streams that cost it most, each as large as the limits let it be:
 //! `cargo test -p breengel-system --release --test costs -- --ignored --nocapture`. The prices in
-//! `limits` come from it.
+//! `limits` come from it. Breenix's `suite-paints` measures its own devices with these too.
 
 use std::time::{Duration, Instant};
 
 use breengel_system::gpu::{self, abi};
-use abi::{draw::{self, Instance}, errno, format, pipeline as p, stream::encode, upload_source};
+use abi::{draw::{self, Instance}, errno, format, paint::{self, block as b, flags as f, source as s}, pipeline as p, stream::encode, upload_source};
 
 #[derive(Clone, Copy)]
 struct Made {
@@ -16,6 +16,17 @@ struct Made {
     texture: u64,
     picture: u64,
     glyph: u64,
+}
+
+/// The check of this system.
+fn walk(words: &[u32], made: &Made) -> Result<abi::stream::Plan, abi::stream::Refusal> {
+    #[cfg(target_os = "breenix")]
+    return abi::stream::validate_paints(words, made);
+    #[cfg(not(target_os = "breenix"))]
+    abi::stream::walk(words, made, abi::stream::Blending::InOrder, &mut ())
+}
+fn number(name: &str, or: u32) -> u32 {
+    std::env::var(name).ok().and_then(|v| v.parse().ok()).unwrap_or(or)
 }
 
 /// The crossings of a glyph of 1024 by 1 pixels: as many in its row as one pixel may have, which are also
@@ -75,7 +86,7 @@ fn largest(made: &Made, most: usize, part: &dyn Fn(&mut Vec<u32>, usize)) -> (us
     let (mut good, mut bad) = (0, most + 1);
     while good + 1 < bad {
         let middle = if bad == most + 1 && good == 0 { most } else { good + (bad - good) / 2 };
-        match abi::stream::walk(&words(middle)[..], made, abi::stream::Blending::InOrder, &mut ()) {
+        match walk(&words(middle), made) {
             Ok(_) => good = middle,
             Err(_) => bad = middle,
         }
@@ -109,7 +120,10 @@ impl abi::stream::Resolver for Made {
 #[test]
 #[ignore = "a measurement, of several seconds"]
 fn what_the_costliest_streams_take() {
-    let side = std::env::var("SIDE").ok().and_then(|v| v.parse().ok()).unwrap_or(4096);
+    costliest(number("SIDE", 4096), std::env::var("ONLY").ok().as_deref());
+}
+/// Draw each of them, or those whose names have `wanted` in them, and return what the slowest took.
+pub fn costliest(side: u32, wanted: Option<&str>) -> Duration {
     let made = make(side);
     let edge = side as i32;
     let (large, small) = (made.large, made.small);
@@ -123,7 +137,7 @@ fn what_the_costliest_streams_take() {
         [x, y, x + 1, y + 1]
     };
     let full = [0, 0, edge, edge];
-    let parts: Vec<(&str, usize, Box<dyn Fn(&mut Vec<u32>, usize)>)> = vec![
+    let mut parts: Vec<(&str, usize, Box<dyn Fn(&mut Vec<u32>, usize)>)> = vec![
         ("clears of a large target", 65_536, Box::new(move |w, i| { encode::begin(w, large[i % 2]); encode::clear(w, i as u32) })),
         ("whole rectangles of SOLID", 65_536, Box::new(move |w, i| { if i == 0 { encode::begin(w, large[0]) } encode::draw(w, p::SOLID, i as u32, &[full]) })),
         ("whole rectangles of COPY", 65_536, Box::new(move |w, i| { if i == 0 { encode::begin(w, large[0]) } encode::draw_sampled(w, p::COPY, made.texture, &[[0, 0, edge, edge, 0, 0]]) })),
@@ -176,14 +190,44 @@ fn what_the_costliest_streams_take() {
         })),
         ("commands BEGIN", 20 << 20, Box::new(move |w, i| encode::begin(w, small[i % 2]))),
     ];
-    let wanted = std::env::var("ONLY").ok();
+    let color = |side: u32| block(side, &|_| {});
+    parts.push(("paints that lie on each other", 65_536, Box::new(move |w, i| {
+        if i == 0 { encode::begin(w, small[0]) }
+        paint::encode(w, s::COLOR, 0, 0, &color(64), &[[0, 0, 60, 60 - i as i32 % 2]]);
+    })));
+    parts.push(("paints of a dot", 65_536, Box::new(move |w, i| {
+        if i == 0 { encode::begin(w, small[0]) }
+        paint::encode(w, s::COLOR, 0, 0, &color(64), &[dot(i)]);
+    })));
+    parts.push(("paints far apart", 65_536, Box::new(move |w, i| {
+        if i == 0 { encode::begin(w, large[0]) }
+        let [x, y, ..] = dot(i).map(|v| v * (edge / 64));
+        paint::encode(w, s::COLOR, 0, 0, &color(side), &[[x, y, x + 1, y + 1]]);
+    })));
+    parts.push(("dots under 8 clips", 65_536, Box::new(move |w, i| {
+        if i == 0 { encode::begin(w, small[0]); paint::encode_clips(w, &[shape(64, 20.0); 8]); }
+        encode::draw(w, p::SOLID, i as u32, &[dot(i)]);
+    })));
+    parts.push(("changes of 8 clips", 65_536, Box::new(move |w, i| {
+        if i == 0 { encode::begin(w, small[0]) }
+        paint::encode_clips(w, &[shape(64, (i % 20) as f32); 8]);
+        encode::draw(w, p::SOLID, i as u32, &[dot(i)]);
+    })));
+    for (name, source, flags, texture, block, clips) in paints(side, &made) {
+        // Rows, so that the last of them fills what the limit leaves.
+        parts.push((name, 65_536, Box::new(move |w, i| {
+            if i == 0 { encode::begin(w, large[0]); if clips > 0 { paint::encode_clips(w, &vec![shape(side, 60.0); clips]); } }
+            let y = i as i32 * 16 % edge;
+            paint::encode(w, source, flags, texture, &block, &[[0, y, edge, y + 16]]);
+        })));
+    }
     let mut slowest = Duration::ZERO;
     for (what, most, part) in &parts {
-        if wanted.as_deref().is_some_and(|wanted| !what.contains(wanted)) {
+        if wanted.is_some_and(|wanted| !what.contains(wanted)) {
             continue;
         }
-        let (count, words) = largest(&made, std::env::var("MOST").ok().and_then(|v| v.parse().ok()).unwrap_or(*most), part);
-        let plan = abi::stream::walk(&words[..], &made, abi::stream::Blending::InOrder, &mut ()).expect("it was taken");
+        let (count, words) = largest(&made, number("MOST", *most as u32) as usize, part);
+        let plan = walk(&words, &made).expect("it was taken");
         let mut times = Vec::new();
         for _ in 0..3 {
             let began = Instant::now();
@@ -202,6 +246,13 @@ fn what_the_costliest_streams_take() {
         println!("{count:>8} {what}: {:.1} ms, {:.1} ms of it in the call; {:.1} MB, {plan:?}", all.as_secs_f64() * 1e3, encoded.as_secs_f64() * 1e3, words.len() as f64 * 4e-6);
     }
     println!("the slowest: {:.1} ms", slowest.as_secs_f64() * 1e3);
+    gone(&made);
+    slowest
+}
+/// Give everything back.
+fn gone(made: &Made) {
+    made.large.iter().chain(&made.small).chain(&[made.texture, made.picture, made.glyph]).for_each(|&handle| { gpu::resource_destroy(handle); });
+    gpu::context_destroy(made.context);
 }
 
 /// What a pixel of each pipeline takes beside one of `SOLID`, over the whole of a target of `SIDE`: the prices of
@@ -209,7 +260,9 @@ fn what_the_costliest_streams_take() {
 #[test]
 #[ignore = "a measurement, of several seconds"]
 fn what_a_pixel_of_each_pipeline_takes() {
-    let side = std::env::var("SIDE").ok().and_then(|v| v.parse().ok()).unwrap_or(4096);
+    pipelines(number("SIDE", 4096));
+}
+pub fn pipelines(side: u32) {
     let made = make(side);
     let (edge, full) = (side as i32, [0, 0, side as i32, side as i32]);
     let one = |words: &mut Vec<u32>, pipe: u32, texture: u64, params: &[u32]| {
@@ -280,32 +333,29 @@ fn what_a_pixel_of_each_pipeline_takes() {
         let ms = time(&words, step);
         println!("{name}: {ms:.2} ms, {:.1} of SOLID; priced {:?}, in {} streams", ms / solid, draw::steps(*pipe).expect("known"), (side as usize * side as usize).div_ceil(band));
     }
+    gone(&made);
 }
 
-/// The same for `PAINT`, by its sources, and with a blend mode and with clips: the prices of `paint::steps`.
-#[test]
-#[ignore = "a measurement, of several seconds"]
-fn what_a_pixel_of_each_paint_takes() {
-    use abi::paint::{self, block as b, flags as f, source as s};
-    let side = std::env::var("SIDE").ok().and_then(|v| v.parse().ok()).unwrap_or(4096);
-    let made = make(side);
+fn shape(side: u32, radius: f32) -> [u32; b::SHAPE] {
+    let mut v = [0.0f32; b::SHAPE];
+    (v[0], v[4], v[8], v[9], v[18], v[19]) = (1.0, 1.0, side as f32, side as f32, 1.0, 1.0);
+    v[10..18].fill(radius);
+    v.map(f32::to_bits)
+}
+fn block(side: u32, edit: &dyn Fn(&mut Vec<u32>)) -> Vec<u32> {
+    let mut v = vec![0; b::WORDS];
+    v[..b::SHAPE].copy_from_slice(&shape(side, side as f32 / 100.0));
+    v[b::OPACITY] = 255;
+    v[b::COLOR] = 0x8040_2010;
+    edit(&mut v);
+    v
+}
+/// Paints over a whole target: their names, sources, flags, textures, blocks, and how many clips hold.
+type Painted = (&'static str, u32, u32, u64, Vec<u32>, usize);
+fn paints(side: u32, made: &Made) -> Vec<Painted> {
     let size = side as f32;
-    let shape = |radius: f32| {
-        let mut v = [0.0f32; b::SHAPE];
-        (v[0], v[4], v[8], v[9], v[18], v[19]) = (1.0, 1.0, size, size, 1.0, 1.0);
-        v[10..18].fill(radius);
-        v.map(f32::to_bits)
-    };
-    let block = |edit: &dyn Fn(&mut Vec<u32>)| {
-        let mut v = vec![0; b::WORDS];
-        v[..b::SHAPE].copy_from_slice(&shape(40.0));
-        v[b::OPACITY] = 255;
-        v[b::COLOR] = 0x8040_2010;
-        edit(&mut v);
-        v
-    };
     let matrix = |v: &mut Vec<u32>, m: [f32; 6]| v[b::MATRIX..b::OPACITY].copy_from_slice(&m.map(f32::to_bits));
-    let stops = |count: u32, m: [f32; 6]| block(&|v| {
+    let stops = |count: u32, m: [f32; 6]| block(side, &|v| {
         matrix(v, m);
         (v[b::COLOR], v[b::COUNT]) = (0, count);
         for i in 0..count {
@@ -316,13 +366,13 @@ fn what_a_pixel_of_each_paint_takes() {
     let (k, half) = (1.0 / size, size / 2.0);
     let level = [k, 0.0, 0.0, 0.0, 0.0, 0.0];
     let round = [k, 0.0, -0.5, 0.0, k, -0.5];
-    let sampled = |taps: u32, scale: f32| block(&|v| {
+    let sampled = |taps: u32, scale: f32| block(side, &|v| {
         matrix(v, [scale, 0.0, 0.0, 0.0, scale, 0.0]);
         v[b::COLOR] = 0;
         v[b::FROM..b::TAPS].copy_from_slice(&[0, 0, side, side]);
         v[b::TAPS] = taps;
     });
-    let blur = |count: u32| block(&|v| {
+    let blur = |count: u32| block(side, &|v| {
         matrix(v, [1.0, 0.0, 0.0, 0.0, 1.0, 0.0]);
         v[b::COLOR] = 0;
         v[b::FROM..b::TAPS].copy_from_slice(&[0, 0, side, side]);
@@ -330,12 +380,12 @@ fn what_a_pixel_of_each_paint_takes() {
         let each = 65_536 / (2 * count);
         v.extend((0..count).map(|i| if i == 0 { 65_536 - 2 * each * (count - 1) } else { each }));
     });
-    let shadow = |radius: f32| block(&|v| {
+    let shadow = |radius: f32| block(side, &|v| {
         matrix(v, [1.0, 0.0, -half, 0.0, 1.0, -half]);
         v[b::FROM..b::TAPS].copy_from_slice(&[half * 0.8, half * 0.8, radius, 0.01].map(f32::to_bits));
     });
-    let plain = || block(&|_| {});
-    let list = [
+    let plain = || block(side, &|_| {});
+    vec![
         ("a color", s::COLOR, 0, 0, plain(), 0),
         ("a color, multiplied", s::COLOR, paint::blend::MULTIPLY, 0, plain(), 0),
         ("a color, by its luminosity", s::COLOR, 15, 0, plain(), 0),
@@ -356,7 +406,17 @@ fn what_a_pixel_of_each_paint_takes() {
         ("a blur of 2 weights", s::BLUR, 0, made.texture, blur(2), 0),
         ("a blur of 13 weights", s::BLUR, 0, made.texture, blur(13), 0),
         ("a blur of 33 weights, down", s::BLUR, f::DOWN, made.texture, blur(33), 0),
-    ];
+    ]
+}
+
+/// The same for `PAINT`, by its sources, and with a blend mode and with clips: the prices of `paint::steps`.
+#[test]
+#[ignore = "a measurement, of several seconds"]
+fn what_a_pixel_of_each_paint_takes() {
+    painted(number("SIDE", 4096));
+}
+pub fn painted(side: u32) {
+    let made = make(side);
     const TURNS: u32 = 8;
     let time = |parts: &[Vec<u32>]| {
         let mut best = Duration::MAX;
@@ -383,18 +443,19 @@ fn what_a_pixel_of_each_paint_takes() {
     encode::draw(&mut words, p::SOLID, 7, &[[0, 0, edge, edge]]);
     let solid = time(&[words]);
     println!("SOLID: {solid:.2} ms");
-    for (name, source, flags, texture, block, clips) in &list {
+    for (name, source, flags, texture, block, clips) in &paints(side, &made) {
         let price = paint::steps(*source, *flags, block) + paint::CLIP_STEPS * *clips as u64;
         // The box of the rectangles counts once more.
         let rows = ((abi::limits::WORK - (1 << 21)) / (u64::from(side) * (price + 1))).min(side.into()) as usize;
         let parts: Vec<Vec<u32>> = (0..edge).step_by(rows).map(|y| {
             let mut words = Vec::new();
             encode::begin(&mut words, made.large[0]);
-            if *clips > 0 { paint::encode_clips(&mut words, &vec![shape(60.0); *clips]); }
+            if *clips > 0 { paint::encode_clips(&mut words, &vec![shape(side, 60.0); *clips]); }
             paint::encode(&mut words, *source, *flags, *texture, block, &[[0, y, edge, (y + rows as i32).min(edge)]]);
             words
         }).collect();
         let ms = time(&parts);
         println!("{name}: {ms:.2} ms, {:.1} of SOLID; priced {price}, in {} streams", ms / solid, parts.len());
     }
+    gone(&made);
 }

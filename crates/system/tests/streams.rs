@@ -14,7 +14,9 @@ mod model;
 use std::collections::BTreeMap;
 
 use breengel_system::gpu::{self, abi};
-use abi::{draw::{self, Instance}, errno, format, limits, paint::{self, blend, block, flags, source}, pipeline as p, stream::{self, cmd, encode, Blending, SourceInfo, TargetInfo}, upload_source};
+use abi::{draw::{self, Instance}, errno, format, paint::{self, blend, block, flags, source}, pipeline as p, stream::{self, cmd, encode, SourceInfo, TargetInfo}, upload_source};
+#[cfg(test)]
+use abi::{limits, stream::Blending};
 use libgfx_ref::{blit, paint as reference_paint, color::Color, framebuf::{Format, FrameBuf, Rect}, shapes};
 use model::{footprint, model, split, Picture, Pixel, Random};
 
@@ -40,7 +42,7 @@ impl Image {
     }
 }
 
-struct World {
+pub struct World {
     context: u64,
     images: BTreeMap<u64, Image>,
     targets: Vec<u64>,
@@ -503,18 +505,33 @@ impl World {
         Some(frame)
     }
 
-    fn differs(&self) -> Option<String> {
-        self.targets.iter().find_map(|&target| {
-            let image = &self.images[&target];
+    /// The first target with more than `few` pixels of 10,000 that are further than `near` from what was computed here.
+    /// The next streams begin with what the device has, so that what it is off by does not add up. `apart` counts the
+    /// pixels that are right, off by 1, by 2, and by more.
+    fn differs(&mut self, near: i128, few: usize, apart: &mut [u64; 4]) -> Option<String> {
+        let mut wrong = None;
+        for target in self.targets.clone() {
+            let image = self.images.get_mut(&target).expect("a target");
             let (width, height) = (image.width as u32, image.height as u32);
             let mut read = vec![0; (4 * width * height) as usize];
             assert_eq!(gpu::readback(target, [0, 0, width, height], &mut read, 4 * width, &mut [0; abi::record::SIZE]), 0, "the device goes on");
-            let differ = |(got, want): (&[u8], &Pixel)| [2, 1, 0, 3].map(|c| i128::from(got[c])) != *want;
-            let wrong = read.chunks(4).zip(&image.pixels).position(differ)?;
-            let (at, count) = (4 * wrong, read.chunks(4).zip(&image.pixels).filter(|&pair| differ(pair)).count());
-            Some(format!("target {target} at {}, {}: blue first {:?}, and {:?} here with red first; {count} pixels of it differ, {} bytes are not 0",
-                wrong as u32 % width, wrong as u32 / width, &read[at..at + 4], image.pixels[wrong], read.iter().filter(|&&b| b != 0).count()))
-        })
+            let (mut first, mut count) = (None, 0);
+            for (at, (got, want)) in read.chunks(4).zip(&mut image.pixels).enumerate() {
+                let got = [2, 1, 0, 3].map(|c| i128::from(got[c]));
+                let off = (0..4).map(|c| (got[c] - want[c]).abs()).max().unwrap_or(0);
+                apart[off.min(3) as usize] += 1;
+                if off > near {
+                    first.get_or_insert((at as u32, got, *want));
+                    count += 1;
+                }
+                *want = got;
+            }
+            if let Some((at, got, want)) = first.filter(|_| wrong.is_none() && count * 10_000 > few * read.len() / 4) {
+                wrong = Some(format!("target {target} at {}, {}: {got:?}, and {want:?} here, with red first; {count} pixels of it differ, {} bytes are not 0",
+                    at % width, at / width, read.iter().filter(|&&b| b != 0).count()));
+            }
+        }
+        wrong
     }
 }
 
@@ -522,29 +539,35 @@ fn number(name: &str, default: u64) -> u64 {
     std::env::var(name).ok().and_then(|v| v.parse().ok()).unwrap_or(default)
 }
 
-/// One test at a time has the device.
-static ALONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
-#[test]
-fn strangers_streams_do_what_their_words_say_or_nothing() {
-    let _alone = ALONE.lock();
-    let (count, seed) = (number("STREAMS", 3_000), number("SEED", 1));
+/// How strangers' streams are sent, and what is asked of the device.
+pub struct Strangers {
+    pub count: u64,
+    pub seed: u64,
+    /// After how many streams the pixels are compared. With 0 nothing is computed here, and only the answers count.
+    pub group: u64,
+    /// What a pixel may be off by, and how many of 10,000 may be off by more.
+    pub near: i128,
+    pub few: usize,
+    /// What the system's check says of a stream.
+    pub check: fn(&[u32], &World) -> Result<(), stream::Refusal>,
+}
+/// Send them, and say what came of it. It panics where the device did something else. Breenix's suite calls this too.
+pub fn strangers(Strangers { count, seed, group: size, near, few, check }: Strangers) -> String {
     let mut random = Random(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15));
     let mut world = World::new(&mut random);
-    let (mut taken, mut compared, mut refusals) = (0, 0, BTreeMap::new());
+    let (mut taken, mut compared, mut refusals, mut apart) = (0, 0, BTreeMap::new(), [0; 4]);
     let mut group = Vec::new();
     for n in 0..count {
         let mut words = world.stream(&mut random);
         if n % 3 != 0 {
             world.damage(&mut random, &mut words);
         }
-        let walked = stream::walk(&words[..], &world, Blending::InOrder, &mut ());
+        let checked = check(&words, &world);
         let (error, sent) = gpu::submit(world.context, &words);
-        match walked {
-            Ok(plan) => {
+        match checked {
+            Ok(()) => {
                 assert_eq!(error, 0, "stream {n} of seed {seed}: {sent:?} {words:?}");
-                assert!(plan.work() <= limits::WORK);
-                world.paint(&words, &mut compared);
+                if size > 0 { world.paint(&words, &mut compared); }
                 taken += 1;
             }
             Err(refusal) => {
@@ -553,16 +576,34 @@ fn strangers_streams_do_what_their_words_say_or_nothing() {
                 *refusals.entry(refusal.error).or_insert(0) += 1;
             }
         }
+        if size == 0 { continue; }
         group.push(words);
-        if group.len() as u64 == number("GROUP", 16) || n + 1 == count {
-            if let Some(wrong) = world.differs() {
-                panic!("one of the 16 streams up to {n} of seed {seed}: {wrong}\nread again: {:?}\n{group:?}", world.differs());
+        if group.len() as u64 == size || n + 1 == count {
+            if let Some(wrong) = world.differs(near, few, &mut apart) {
+                panic!("one of the {size} streams up to {n} of seed {seed}: {wrong}\nread again: {:?}\n{group:?}", world.differs(0, 0, &mut [0; 4]));
             }
             group.clear();
         }
     }
-    println!("{count} streams from seed {seed}: {taken} drawn, with {compared} draws that libgfx-ref drew too; refused by error: {refusals:?}");
+    world.images.keys().chain(world.buffers.keys()).for_each(|&handle| { gpu::resource_destroy(handle); });
+    gpu::context_destroy(world.context);
     assert!(taken > count / 4 && taken < count * 9 / 10);
+    format!("{count} streams from seed {seed}: {taken} drawn, with {compared} draws that libgfx-ref drew too; refused by error: {refusals:?}; pixels right, off by 1, by 2, and by more: {apart:?}")
+}
+
+/// One test at a time has the device.
+#[cfg(test)]
+static ALONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+#[test]
+fn strangers_streams_do_what_their_words_say_or_nothing() {
+    let _alone = ALONE.lock();
+    let check = |words: &[u32], world: &World| {
+        let plan = stream::walk(words, world, Blending::InOrder, &mut ())?;
+        assert!(plan.work() <= limits::WORK);
+        Ok(())
+    };
+    println!("{}", strangers(Strangers { count: number("STREAMS", 3_000), seed: number("SEED", 1), group: number("GROUP", 16), near: 0, few: 0, check }));
 }
 
 /// Paints of any size, as a page might ask for them: from 0.0001 to 10 million, and in groups up to 1,000 deep. What
@@ -747,7 +788,7 @@ mod paints {
                 streams += u64::from(matches!(sent, Sent::Stream(_)));
                 world.follow(sent);
             }
-            if let Some(wrong) = world.differs() {
+            if let Some(wrong) = world.differs(0, 0, &mut [0; 4]) {
                 panic!("picture {n} of seed {seed}, {w} x {h}: {wrong}");
             }
         }
