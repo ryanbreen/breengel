@@ -12,7 +12,7 @@
 //!     match breengel::helper::shut_off() {
 //!         // macOS has no way to shut the drivers in its kernel. This helper does its work all the same.
 //!         Ok(()) | Err(breengel::helper::Open::Drivers) => {}
-//!         // It was not signed by `breengel-bundle --helper`, for example.
+//!         // On macOS it was not signed by `breengel-bundle --helper`, for example.
 //!         Err(open) => return Err(std::io::Error::other(open)),
 //!     }
 //!     let mut file = Vec::new();
@@ -32,7 +32,7 @@
 //! ```
 //!
 //! `breengel-bundle PACKAGE --helper my-helper` builds the helper, puts it into the application, and signs it with the
-//! App Sandbox. Nothing of it is on Breenix yet.
+//! App Sandbox. On Breenix the helper stands beside the program, and needs no signature.
 
 use std::io;
 use std::os::fd::{AsFd, OwnedFd};
@@ -63,8 +63,8 @@ impl Drop for Helper {
     }
 }
 
-/// Start the helper of that name: the one in this application, or, for a program that `cargo run` started, the one
-/// that stands beside it, which is not signed, and cannot shut itself off.
+/// Start the helper of that name: the one in this application, or else the one that stands beside the program. On
+/// macOS that is for a program that `cargo run` started. It is not signed there, and cannot shut itself off.
 ///
 /// The helper gets its end of the line, and nothing else of this program: no other descriptor, no variable, and no
 /// argument. What it prints is thrown away.

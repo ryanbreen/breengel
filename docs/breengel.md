@@ -1204,12 +1204,12 @@ one, and the two talk over one line, a `UnixStream`. The helper gets its end fro
 | `Ok(())` | everything below is shut, and nothing else of the system is open | goes on |
 | `Err(Open::Drivers)` | the same, but for drivers in the system's kernel, which macOS lets no process give back. macOS never gives a better answer | goes on, if its user accepts that |
 | `Err(Open::Some)` | something was not given back that should have been | ends |
-| `Err(Open::All(e))` | nothing has changed: `EPERM` for a program that is not signed as it must be, and `ENOSYS` on Breenix, which has no such call yet | ends |
+| `Err(Open::All(e))` | nothing has changed: `EPERM` for a program that is not signed as macOS wants it, and on Breenix `EINVAL` from a kernel that cannot give the filter to threads that run, or `ESRCH` if a thread has a filter of its own. There the process gets no more privileges from a program that it starts | ends |
 
 After `Ok` or `Open::Drivers`, and for as long as the process lives:
 
-- It opens no file, no folder, and no socket. Each try ends with error 24, too many open files.
-- It starts no other process. The sandbox lets it become one of the system's programs, and that one ends before its first line.
+- It opens no file, no folder, and no socket. Each try ends with error 24, too many open files, or on Breenix with error 1, not permitted.
+- It starts no other process. On macOS the sandbox lets it become one of the system's programs, and that one ends before its first line.
 - It finds no service of the system, and the rights to those that it had found are given back. So it opens no address, reads and writes no
   clipboard, posts no notification, asks no keychain, reads and writes no preferences, sends no Apple event, and does not reach the window server.
 - What was open stays open: the line, a file, and memory, mapped files and shared memory among it. What it had read stays in its memory. It computes, allocates, and starts
@@ -1241,6 +1241,16 @@ ended when it makes that call, so BreenGL does not use it.
 `ID.HELPER`, and signs it with the App Sandbox and no other right. `crates/example-helper` is one: it tries thirteen things before and
 after `shut_off()`, and `breengel-example --helper` prints what came of them. `crates/system/tests/shut_off.rs` tries more than thirty from inside, each service that the
 sandbox's profile for applications names among them. The first start of a helper on a Mac takes 0.2 to 0.4 seconds, in which the system makes its container, and a later one 40 to 60 ms.
+
+On Breenix `shut_off()` gives the process `PR_SET_NO_NEW_PRIVS` and a seccomp filter, and the threads that run already get both with the one
+that calls. The filter is a list of what is allowed, in `breenix/system/src/confine.rs`, and every other call ends with `EPERM`: reading, writing, and
+polling what is open, with descriptors that come over a line among it, memory and shared memory that is mapped from such a descriptor and never to be executed, threads, locks, clocks, and
+the end of the process. It sends signals only to itself, and no call tells it whether another process or thread is there: of the clocks
+it has those that are everybody's or its own, and of the locks those without priority inheritance. What comes over the line is the process's to use, a descriptor
+too, so whoever holds the other end must send only what the process may have. Nothing has to be signed, so a helper beside the program is shut off too.
+It also inherits what the program opened without `O_CLOEXEC`, which Rust's library never does.
+`breenix/system/examples/shut_off.rs` tries each call by its number, the allowed ones with what they may not have, and all of them with the
+number of another process, while it lives and once it is gone.
 
 ## 29. What the system shows for a window, and hands to it
 

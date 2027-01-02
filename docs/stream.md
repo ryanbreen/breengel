@@ -153,7 +153,7 @@ Then each pixel counts, by its pipeline:
 | 4 more for each shape | anything under a `CLIP` |
 
 These are what a pixel was measured to take beside one of `SOLID`, over 16.8 million pixels, rounded up. A whole screen of a gradient is
-one rectangle. Breenix's kernel has prices of its own, and `libgfx` asks the system for them.
+one rectangle. Breenix's kernel counts by the same prices, with a smaller limit for one pixel.
 
 A blended command also counts the pixels that are copied for it: those of the box around its rectangles, and, where that joins
 the copy of an earlier one, the pixels between the two, which are at most 2¹⁶ for a command and 2²⁴ for a stream.
