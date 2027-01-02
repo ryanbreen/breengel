@@ -319,6 +319,41 @@ impl Plan {
         }
         self.price(limits::INSTANCE * instances as u64)
     }
+    /// Count the boxes that `rect` names, clipped to `bounds`, with `weight` steps a pixel, and tell `hit` each one
+    /// that keeps pixels: its number, as it was named, clipped, and the steps of a pass that began with it. Frames
+    /// have thousands of them, so what is the same for all is worked out once.
+    #[inline(always)]
+    fn boxes(&mut self, count: usize, weight: u64, bounds: Option<[u32; 4]>, at_it: &mut bool, rect: impl Fn(usize) -> Result<[i32; 4], u32>, mut hit: impl FnMut(usize, [i32; 4], [u32; 4], u64)) -> Result<(), u32> {
+        let bounds = bounds.unwrap_or_default().map(|v| v as i32);
+        let room = |plan: &Plan| (limits::WORK - plan.work()) / weight;
+        let (mut most, mut pixels, mut drawn) = (room(self), 0, 0);
+        for n in 0..count {
+            let r = rect(n)?;
+            if r[2] < r[0] || r[3] < r[1] {
+                return Err(error::BAD_RECT);
+            }
+            let (x0, y0) = (r[0].max(bounds[0]), r[1].max(bounds[1]));
+            let (x1, y1) = (r[2].min(bounds[2]), r[3].min(bounds[3]));
+            if x1 <= x0 || y1 <= y0 {
+                continue;
+            }
+            let mut pass = 0;
+            if !*at_it {
+                pass = self.begin(at_it)?;
+                most = room(self);
+            }
+            pixels += (x1 - x0) as u64 * (y1 - y0) as u64;
+            if pixels > most {
+                return Err(error::WORK_LIMIT);
+            }
+            drawn += 1;
+            hit(n, r, [x0 as u32, y0 as u32, x1 as u32, y1 as u32], pass);
+        }
+        self.estimate += pixels * weight;
+        self.area += pixels;
+        self.drawn += drawn;
+        Ok(())
+    }
     /// Count that the device begins on a target, if it is not at it. Returns the steps of that.
     fn begin(&mut self, at_it: &mut bool) -> Result<u64, u32> {
         if core::mem::replace(at_it, true) {
@@ -580,35 +615,30 @@ fn each(words: &(impl Words + ?Sized), resolver: &impl Resolver, blending: Blend
                     source = Some(s);
                 }
                 plan.draw(count)?;
-                for n in 0..count {
-                    let base = at + header + each * n;
-                    let rect = if code == cmd::DRAW_BUFFER {
-                        resolver.buffer_rect(buffer, offset + 16 * n as u64)
-                    } else {
-                        core::array::from_fn(|k| words.word(base + k) as i32)
-                    };
-                    if rect[2] < rect[0] || rect[3] < rect[1] {
-                        return Err(error::BAD_RECT);
-                    }
-                    let mut params = [0; 16];
-                    if let Some(s) = source {
-                        // From a pixel to its texel, and in range even where the difference wraps.
-                        let first = [4, 5].map(|k| words.word(base + k) as i32);
-                        let inside = |k: usize, side: u32| first[k] >= 0 && first[k] as i64 + rect[k + 2] as i64 - rect[k] as i64 <= side as i64;
+                let bounds = clipped([0, 0, t.width as i32, t.height as i32], t.width, t.height, scissor);
+                let named = |n: usize, k: usize| words.word(at + header + each * n + k) as i32;
+                let mut tell = |r: [u32; 4], pass: u64, params: [i32; 2]| {
+                    sink.costs(pass + area(r) * weight);
+                    let mut all = [0; 16];
+                    (all[0], all[1]) = (params[0] as u32, params[1] as u32);
+                    sink.draw(pipe, color, texture, 0, r, &all);
+                };
+                match source {
+                    None if code == cmd::DRAW => plan.boxes(count, weight, bounds, &mut at_it, |n| Ok(core::array::from_fn(|k| named(n, k))), |_, _, r, pass| tell(r, pass, [0; 2]))?,
+                    None => plan.boxes(count, weight, bounds, &mut at_it, |n| Ok(resolver.buffer_rect(buffer, offset + 16 * n as u64)), |_, _, r, pass| tell(r, pass, [0; 2]))?,
+                    Some(s) => plan.boxes(count, weight, bounds, &mut at_it, |n| {
+                        let rect: [i32; 4] = core::array::from_fn(|k| named(n, k));
+                        let inside = |k: usize, side: u32| {
+                            let first = named(n, 4 + k);
+                            first >= 0 && first as i64 + rect[k + 2] as i64 - rect[k] as i64 <= side as i64
+                        };
+                        // A box without a pixel reads none, and `boxes` refuses one that is turned around.
                         if rect[2] > rect[0] && rect[3] > rect[1] && !(inside(0, s.width) && inside(1, s.height)) {
                             return Err(error::SOURCE_RECT);
                         }
-                        params[0] = first[0].wrapping_sub(rect[0]) as u32;
-                        params[1] = first[1].wrapping_sub(rect[1]) as u32;
-                    }
-                    if let Some(r) = clipped(rect, t.width, t.height, scissor) {
-                        let pass = plan.begin(&mut at_it)?;
-                        plan.pixels(area(r) * weight)?;
-                        plan.area += area(r);
-                        plan.drawn += 1;
-                        sink.costs(pass + area(r) * weight);
-                        sink.draw(pipe, color, texture, 0, r, &params);
-                    }
+                        Ok(rect)
+                        // From a pixel to its texel, and in range even where the difference wraps.
+                    }, |n, rect, r, pass| tell(r, pass, [named(n, 4).wrapping_sub(rect[0]), named(n, 5).wrapping_sub(rect[1])]))?,
                 }
             }
             cmd::COPY => {

@@ -178,10 +178,10 @@ pub fn blit_stretched(dst: &mut Surface, src: &dyn Source, to: Rect, from: Rect)
     } else {
         (pipeline::NEAREST_SCALED, steps(pipeline::NEAREST_SCALED))
     };
-    // A device gives up on a pixel that is the mean of more than about a million (docs/stream.md): that is shrunk twice.
-    const PIXEL: u64 = 1 << 29;
-    if cost > PIXEL {
-        let once = |from: i32, to: i32| (to as i64 * 512).min(from as i64) as i32;
+    // A device gives up on a pixel that is the mean of too many (docs/stream.md): that is shrunk twice, each time by
+    // at most 128, which takes a picture as large as there is to one pixel.
+    if cost > abi::limits::PIXEL {
+        let once = |from: i32, to: i32| (to as i64 * 128).min(from as i64) as i32;
         let between = Rect { x: 0, y: 0, w: once(from.w, to.w), h: once(from.h, to.h) };
         match Surface::new(between.w as usize, between.h as usize, Format::BGRX) {
             Ok(mut small) => {

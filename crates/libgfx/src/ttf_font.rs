@@ -1,8 +1,8 @@
 //! TrueType geometry on the CPU, coverage and glyph storage on the GPU.
 //! Glyphs live in B8G8R8A8 targets: a cached glyph in a slot of an atlas page,
 //! an uncached one in a never-used region of a scratch target. The coverage of a run of
-//! glyphs is planned on the CPU and sent in as few submissions as the work budget allows
-//!; the atlas waits once for a run, and a caller that reads pixels back waits only
+//! glyphs is planned on the CPU and sent in as few submissions as the work budget allows,
+//! so the atlas waits once for a run, and a caller that reads pixels back waits only
 //! by its READBACK, which waits for the target's writes.
 use alloc::{boxed::Box, sync::Arc, vec, vec::Vec};
 use breengel_system::slot::{Held, Slot};
@@ -292,8 +292,8 @@ impl Run {
     /// into the geometry buffer. Returns the last submission's fence.
     fn send(self) -> Result<Option<bgl::Fence>, Error> {
         if self.steps.is_empty() { return Ok(None); }
-        // What a change of target counts in the work, rounded up by the commands (docs/stream.md).
-        const PASS: u64 = (1 << 19) + (1 << 14);
+        // What a change of target counts in the work, and the commands (docs/stream.md).
+        const PASS: u64 = abi::limits::PASS + 4 * abi::limits::COMMAND;
         let budget = abi::limits::WORK / 2;
         let mut held = scratch_lock()?;
         device::with(|d| {
