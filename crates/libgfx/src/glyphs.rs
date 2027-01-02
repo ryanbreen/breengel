@@ -10,6 +10,7 @@ use alloc::collections::BTreeMap;
 use libfont::path::{Outlines, Path};
 use crate::matrix;
 use crate::paint::{self, Fill, Rgba, Style};
+use crate::surface::pixel;
 
 /// Where a glyph is drawn: its origin on the baseline, in the units of the surface's matrix.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -132,8 +133,7 @@ fn around(lines: &[LineSegment]) -> Option<Box64> {
             b = [b[0].max(x), b[1].max(y)];
         }
     }
-    let far = |v: f64| v.clamp(-1e9, 1e9) as i64;
-    let out = Box64 { x0: far(matrix::floor(a[0].into())), y0: far(matrix::floor(a[1].into())), x1: far(matrix::ceil(b[0].into())), y1: far(matrix::ceil(b[1].into())) };
+    let out = Box64 { x0: pixel(matrix::floor(a[0].into())), y0: pixel(matrix::floor(a[1].into())), x1: pixel(matrix::ceil(b[0].into())), y1: pixel(matrix::ceil(b[1].into())) };
     (!out.is_empty()).then_some(out)
 }
 fn shifted(lines: &mut [LineSegment], x: i64, y: i64) {
@@ -179,10 +179,10 @@ pub fn draw_glyphs(fb: &mut Surface, font: &dyn Outlines, size: f32, glyphs: &[G
         let [x, y] = m.apply(g.x.into(), g.y.into());
         if !near(x, y) { continue; }
         let split = |v: f64| {
-            let quarters = matrix::floor(v * PHASES + 0.5) as i64;
+            let quarters = pixel(matrix::floor(v * PHASES + 0.5));
             (quarters.div_euclid(PHASES as i64), quarters.rem_euclid(PHASES as i64) as u32)
         };
-        let ((px, qx), (py, qy)) = (split(x), if level { (matrix::floor(y + 0.5) as i64, 0) } else { split(y) });
+        let ((px, qx), (py, qy)) = (split(x), if level { (pixel(matrix::floor(y + 0.5)), 0) } else { split(y) });
         // Glyph numbers of OpenType have 16 bits. 24 are let through.
         if g.id >= 1 << 24 { continue; }
         let key = g.id << 4 | qy << 2 | qx;
@@ -254,7 +254,7 @@ struct Made { run: Run, draws: Vec<(Arc<Surface>, [i64; 2], Box64)>, solid: Vec<
 /// The side of a tile: a large path is rasterized only in those that its edges go through.
 const TILE: usize = 32;
 /// The lines of all tiles together.
-const MOST_LINES: usize = 8 << 20;
+const MOST_LINES: Price = Price(8 << 20);
 
 /// The tiles of a path, whose lines have their place in `w` by `h` pixels: in each row the boxes that an edge goes
 /// through, with the numbers of the lines that reach into that row, and the boxes that are inside altogether.
@@ -322,10 +322,10 @@ impl Made {
         let (w, h) = ((seen.x1 - seen.x0) as usize, (seen.y1 - seen.y0) as usize);
         // The lines that reach into each row of tiles are looked at for each tile of it.
         let far = h as f32 + 1.0;
-        let rows: f32 = lines.iter().map(|l| (l.y0.clamp(-1.0, far) - l.y1.clamp(-1.0, far)).abs() / TILE as f32 + 2.0).sum();
-        if rows > MOST_LINES as f32 { return Err(Error::GlyphTooExpensive); }
+        let rows: Price = lines.iter().map(|l| Price(((l.y0.clamp(-1.0, far) - l.y1.clamp(-1.0, far)).abs() / TILE as f32) as u64 + 2)).sum();
+        if rows > MOST_LINES { return Err(Error::GlyphTooExpensive); }
         let (edges, reach, solid) = tiles(lines, w, h, even_odd);
-        if edges.iter().map(|e| reach[e.1].len()).sum::<usize>() > MOST_LINES { return Err(Error::GlyphTooExpensive); }
+        if edges.iter().map(|e| Price(reach[e.1].len() as u64)).sum::<Price>() > MOST_LINES { return Err(Error::GlyphTooExpensive); }
         self.solid.extend(solid.iter().map(|b| b.moved(seen.x0, seen.y0)));
         if edges.is_empty() { return Ok(()); }
         // All of them in one piece of a target, in rows of a tile's height.
@@ -381,7 +381,8 @@ impl Made {
             fb.mark(whole);
         }
         let pipe = if gpu::PAINTS { pipeline::COVERAGE_OVER } else { pipeline::COVERAGE };
-        let mut left = draws;
+        // A target lives until its draw is made: nothing else may have it any more.
+        let mut left: Vec<_> = draws.iter().collect();
         while let Some(page) = left.first().map(|d| d.0.handle()) {
             let (mut parts, mut later, mut whole): (Vec<(Box64, [u32; 16])>, Vec<_>, Box64) = (Vec::new(), Vec::new(), Box64::EMPTY);
             for d in left {
@@ -420,7 +421,7 @@ pub fn fill_path(fb: &mut Surface, path: &Path, rule: Rule, fill: Fill<'_>, styl
     let once = |fb: &mut Surface, color: Rgba| {
         if !gpu::PAINTS && color.a != 255 { return fb.fail(-abi::errno::ENODEV); }
         let mut made = Made::default();
-        let large = (seen.x1 - seen.x0) * (seen.y1 - seen.y0) > 128 * 128;
+        let large = Price::pixels(&seen) > Price(128 * 128);
         match if large { made.large(&lines, seen, rule == Rule::EvenOdd) } else { made.once(&lines, seen, rule == Rule::EvenOdd) } {
             Ok(()) => { made.draw(fb, color); }
             Err(Error::Device(e)) => fb.fail(e),

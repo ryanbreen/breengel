@@ -20,6 +20,7 @@ pub mod font;
 pub mod diagnostics;
 pub mod matrix;
 pub mod paint;
+mod price;
 pub mod shapes;
 pub mod stage;
 pub mod surface;

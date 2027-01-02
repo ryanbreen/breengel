@@ -16,7 +16,8 @@ use crate::device;
 use crate::glyphs::{fill_path, Glyph, Rule};
 use crate::matrix::{floor, sqrt, Matrix};
 use crate::paint::{self, blend, Area, Corners, Fill, Rgba, Stop, Style};
-use crate::surface::{Box64, Format, Rect, Surface, SurfaceError, GROUP_DEPTH};
+use crate::price::Price;
+use crate::surface::{pixel, Box64, Format, Rect, Surface, SurfaceError, GROUP_DEPTH};
 
 /// The most bytes of such glyphs that are kept, and the largest side of one.
 pub const HELD: usize = 32 << 20;
@@ -24,14 +25,14 @@ const LARGE: i64 = 512;
 /// The side of what is kept of a larger one that costs too much to draw each time.
 const ENLARGED: f64 = 1024.0;
 /// What a glyph may take, in pixels that are filled: one that is kept, and one that is drawn each time.
-const ONCE: u64 = 256 << 20;
-const AGAIN: u64 = 32 << 20;
+const ONCE: Price = Price(256 << 20);
+const AGAIN: Price = Price(32 << 20);
 /// A draw takes as long as so many pixels, a group as so many, and a step of a path as so many.
-const DRAW: u64 = 1 << 12;
-const GROUP: u64 = 1 << 18;
-const STEP: u64 = 1 << 4;
+const DRAW: Price = Price(1 << 12);
+const GROUP: Price = Price(1 << 18);
+const STEP: Price = Price(1 << 4);
 /// The most pixels of a picture in a font.
-const PICTURE: u64 = 16 << 20;
+const PICTURE: Price = Price(16 << 20);
 
 /// A font, its matrix to pixels, a glyph, and the color of the text.
 type Key = (u64, [u32; 4], u32, u32);
@@ -73,7 +74,7 @@ pub(crate) fn draw(fb: &mut Surface, font: &dyn Outlines, em: f32, glyphs: &[Gly
         let [x, y] = m.apply(g.x.into(), g.y.into());
         // Nothing of a glyph is farther from its origin than some ems.
         if !(x > clip.x0 as f64 - reach && x < clip.x1 as f64 + reach && y > clip.y0 as f64 - reach && y < clip.y1 as f64 + reach) { continue; }
-        let at = [floor(x + 0.5) as i64, floor(y + 0.5) as i64];
+        let at = [pixel(floor(x + 0.5)), pixel(floor(y + 0.5))];
         let key = (font.id(), turn.map(f32::to_bits), g.id, u32::from_be_bytes(ink));
         let mut held = CACHE.hold(device::pid(), |_| None);
         if held.as_ref().is_none_or(|c| c.losses != losses) { *held = Some(Cache { losses, ..Cache::default() }); }
@@ -116,7 +117,7 @@ fn make(fb: &mut Surface, font: &dyn Outlines, id: u32, turn: [f32; 4], pixels: 
         Colored::Picture { png, left, bottom, scale } => {
             // Its size is in the header, before anything is unpacked.
             let side = |at: usize| png.get(at..at + 4).and_then(|b| b.try_into().ok()).map_or(u64::MAX, |b| u32::from_be_bytes(b).into());
-            if side(16).saturating_mul(side(20)) > PICTURE { return Made::Nothing; }
+            if Price::sides(side(16), side(20)) > PICTURE { return Made::Nothing; }
             let Some(p) = libimg::Decoded::png(png).ok().and_then(|p| Texture::from_decoded(p).ok()) else { return Made::Nothing };
             (Area::new(*left, *bottom, p.width() as f32 * scale, p.height() as f32 * scale), Some(p), Vec::new(), Vec::new())
         }
@@ -190,27 +191,24 @@ fn make(fb: &mut Surface, font: &dyn Outlines, id: u32, turn: [f32; 4], pixels: 
 }
 
 /// What a step takes: of each pixel in a box of the font's units, or of all there are, so much, and so much besides.
-type Cost = (Option<Area>, u64, u64);
+type Cost = (Option<Area>, u64, Price);
 fn cost(act: &Act) -> Cost {
     let (path, each, besides) = match act {
         Act::Fill { path, paint: Paint::Color(_), .. } => (path.as_ref(), 1, DRAW),
-        Act::Fill { path, paint: Paint::Radial { from, to, .. }, .. } if from.0 != to.0 => (path.as_ref(), RINGS as u64 + 6, 2 * GROUP + RINGS as u64 * DRAW),
+        Act::Fill { path, paint: Paint::Radial { from, to, .. }, .. } if from.0 != to.0 => (path.as_ref(), RINGS as u64 + 6, GROUP * 2 + DRAW * RINGS as u64),
         Act::Fill { path: None, .. } => (None, 1, DRAW),
-        Act::Fill { path, .. } => (path.as_ref(), 5, 2 * GROUP),
+        Act::Fill { path, .. } => (path.as_ref(), 5, GROUP * 2),
         Act::Begin => (None, 2, GROUP),
-        Act::End(_) => (None, 0, 0),
+        Act::End(_) => (None, 0, Price::NONE),
         // The mask is as large as the glyph, whatever the path is.
         Act::Keep(path) => return (None, 2, GROUP + STEP * path.steps.len() as u64),
     };
     // Each step is a line at least.
-    if path.is_some_and(|p| p.steps.len() > libfont::outline::MAX_SEGMENTS) { return (None, 0, u64::MAX); }
+    if path.is_some_and(|p| p.steps.len() > libfont::outline::MAX_SEGMENTS) { return (None, 0, Price::MOST); }
     (path.map(around), each, besides + STEP * path.map_or(0, |p| p.steps.len() as u64))
 }
-fn price(costs: &[Cost], matrix: &Matrix, within: Box64) -> u64 {
-    costs.iter().fold(0, |all, (area, each, besides)| {
-        let b = area.map_or(within, |a| paint::bounds(matrix, &a).intersect(&within));
-        all.saturating_add(((b.x1 - b.x0) * (b.y1 - b.y0)) as u64 * each).saturating_add(*besides)
-    })
+fn price(costs: &[Cost], matrix: &Matrix, within: Box64) -> Price {
+    costs.iter().map(|(area, each, besides)| Price::pixels(&area.map_or(within, |a| paint::bounds(matrix, &a).intersect(&within))) * *each + *besides).sum()
 }
 /// The box of a path's points.
 fn around(path: &Path) -> Area {

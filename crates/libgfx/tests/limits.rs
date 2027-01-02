@@ -212,6 +212,83 @@ fn a_glyph_that_fails_is_left_out_and_not_asked_for_again() {
     }
 }
 
+/// Numbers that are the same each time.
+struct Random(u64);
+impl Random {
+    fn next(&mut self, below: u32) -> u32 {
+        self.0 = self.0.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+        ((self.0 >> 33) % u64::from(below)) as u32
+    }
+    fn part(&mut self) -> f64 { f64::from(self.next(1 << 20)) / f64::from(1 << 20) }
+    /// Of any size between the two powers of ten, with either sign.
+    fn wide(&mut self, low: f64, high: f64) -> f64 {
+        let v = 10f64.powf(low + self.part() * (high - low));
+        if self.next(2) == 0 { v } else { -v }
+    }
+}
+
+#[test]
+fn a_glyph_under_any_matrix_has_a_price() {
+    let _alone = ALONE.lock();
+    // The glyph's number says what it is: where its box ends, and how it is painted.
+    fn color(glyph: u32) -> Option<Colored<'static>> {
+        let mut random = Random(u64::from(glyph));
+        let mut side = || random.wide(-3.0, 5.9) as f32;
+        let (x, y, w, h) = (side(), side(), side().abs(), side().abs());
+        let path = || Path::polygon(&[[x, y], [x + w, y], [x + w, y + h], [x, y + h]]);
+        let paint = |kind: u32| match kind {
+            0 => Paint::Color([20, 30, 40, 255]),
+            1 => Paint::Linear { from: [x, y], to: [x + w, y], stops: stops(), extend: Extend::Repeat },
+            2 => Paint::Radial { from: ([x, y], 0.0), to: ([x, y], w), stops: stops(), extend: Extend::Pad },
+            3 => Paint::Radial { from: ([x, y], 0.0), to: ([x + w / 2.0, y], h), stops: stops(), extend: Extend::Pad },
+            _ => Paint::Sweep { center: [x, y], stops: stops(), extend: Extend::Reflect },
+        };
+        let mut all: Vec<Act> = (0..1 + random.next(3)).map(|_| {
+            let (kind, with) = (random.next(5), random.next(2) == 0);
+            Act::Fill { path: with.then(path), paint: paint(kind), matrix: if random.next(3) == 0 { [random.wide(-3.0, 3.0) as f32, 0.5, 1.0, 0.25, random.wide(-3.0, 3.0) as f32, 2.0] } else { SAME } }
+        }).collect();
+        if random.next(3) == 0 {
+            all.insert(0, Act::Begin);
+            all.push(Act::Keep(path()));
+            all.push(Act::End(0));
+        }
+        Some(Colored::Acts(all, [x, y, x + w, y + h]))
+    }
+    let count: u32 = std::env::var("ROUNDS").ok().and_then(|n| n.parse().ok()).unwrap_or(1500);
+    let mut random = Random(5);
+    let (from, mut slowest) = (Instant::now(), (Duration::ZERO, 0));
+    for round in 0..count {
+        let font = Made::new(color, |glyph, path| { *path = comb(3 + glyph % 9); Ok(()) });
+        let (most, clip) = ([0.0, 3.0, 12.0, 30.0][random.next(4) as usize], random.next(3));
+        let mut number = |random: &mut Random| random.wide(-most, most);
+        let (a, d) = (number(&mut random), number(&mut random));
+        let (b, c) = if random.next(2) == 0 { (0.0, 0.0) } else { (number(&mut random), number(&mut random)) };
+        let size = random.wide(-1.0, 4.8).abs() as f32;
+        // Most origins lie on the surface.
+        let origin = |random: &mut Random| if random.next(4) == 0 { random.wide(-most, most) } else { random.part() * 200.0 };
+        let matrix = Matrix([a, b, c, d, origin(&mut random), origin(&mut random)]);
+        let any = |random: &mut Random| random.next(u32::MAX) as i32;
+        let clip = match clip {
+            0 => Rect { x: 0, y: 0, w: 200, h: 160 },
+            1 => Rect { x: random.next(200) as i32, y: random.next(160) as i32, w: random.next(200) as i32, h: random.next(160) as i32 },
+            _ => Rect { x: any(&mut random), y: any(&mut random), w: any(&mut random), h: any(&mut random) },
+        };
+        let glyphs = [Glyph { id: random.next(1 << 23), x: 0.0, y: 0.0 }, Glyph { id: random.next(1 << 23), x: random.wide(-3.0, 30.0) as f32, y: 0.0 }];
+        let one = Instant::now();
+        let said = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drawn(200, 160, |s| {
+            s.push_clip(clip);
+            s.push_matrix(&matrix);
+            draw_glyphs(s, &font, size, &glyphs, Rgba::new(200, 30, 60, 255 - random.next(2) as u8 * 100));
+            paint::shadow(s, Area::new(0.0, 0.0, size, size), Corners::round(3.0), size / 7.0, INK, None);
+            paint::fill(s, Area::new(-size, 0.0, 2.0 * size, size), Corners::round(size / 3.0), INK, Style::opacity(90));
+        })));
+        assert!(said.is_ok(), "round {round}: {matrix:?} at {size}, {clip:?}, {glyphs:?}");
+        slowest = slowest.max((one.elapsed(), round));
+    }
+    println!("{count} in {:?}, the slowest {slowest:?}", from.elapsed());
+    assert!(slowest.0 < Duration::from_secs(5), "{slowest:?}");
+}
+
 #[test]
 fn a_costly_glyph_is_drawn_smaller_and_kept() {
     let _alone = ALONE.lock();
@@ -237,6 +314,16 @@ fn a_costly_glyph_is_drawn_smaller_and_kept() {
     let other = Made::new(color, |_, _| Ok(()));
     drawn(100, 100, |s| draw_glyphs(s, &other, 20.0, &[Glyph { id: 1, x: 5000.0, y: 50.0 }, Glyph { id: 1, x: 50.0, y: -5000.0 }], INK));
     assert_eq!(other.asked.load(Relaxed), 0);
+}
+
+#[test]
+fn several_large_letters_are_drawn_as_each_alone() {
+    let _alone = ALONE.lock();
+    let font = Made::new(|_| None, |glyph, path| { *path = if glyph == 1 { square(0.0, 90.0) } else { comb(5) }; Ok(()) });
+    let all = [Glyph { id: 1, x: 10.0, y: 420.0 }, Glyph { id: 2, x: 420.0, y: 420.0 }, Glyph { id: 1, x: 830.0, y: 410.0 }, Glyph { id: 2, x: 15.0, y: 850.0 }];
+    let want = drawn(1300, 900, |s| for g in all { draw_glyphs(s, &font, 400.0, &[g], INK) });
+    assert!(want.iter().filter(|p| p[0] == 200).count() > 200_000);
+    assert!(drawn(1300, 900, |s| draw_glyphs(s, &font, 400.0, &all, INK)) == want);
 }
 
 #[test]

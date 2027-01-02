@@ -17,6 +17,7 @@ use breengel_system::slot::{Held, Slot};
 use crate::device;
 use crate::matrix::Matrix;
 use crate::paint::{self, Area, Corners};
+use crate::price::Price;
 
 /// The largest width or height a surface may have (the profile's cap on `CAPS`).
 pub const MAX_DIMENSION: usize = 16_384;
@@ -130,7 +131,7 @@ impl Box64 {
     }
 
     pub(crate) fn moved(&self, x: i64, y: i64) -> Box64 {
-        Box64 { x0: self.x0 + x, y0: self.y0 + y, x1: self.x1 + x, y1: self.y1 + y }
+        Box64 { x0: self.x0.saturating_add(x), y0: self.y0.saturating_add(y), x1: self.x1.saturating_add(x), y1: self.y1.saturating_add(y) }
     }
     pub(crate) fn is_empty(&self) -> bool {
         self.x0 >= self.x1 || self.y0 >= self.y1
@@ -152,8 +153,8 @@ impl Box64 {
 
     /// The box in rows, or in parts of one where a whole row is too much, each of at most half of the work that
     /// one stream may ask for, at `steps` for a pixel.
-    fn bands(self, steps: u64) -> impl Iterator<Item = Box64> {
-        let most = (abi::limits::WORK / 2 / steps).max(1) as i64;
+    fn bands(self, steps: Price) -> impl Iterator<Item = Box64> {
+        let most = (abi::limits::WORK / 2 / steps.0.max(1)).max(1) as i64;
         let width = (self.x1 - self.x0).max(1);
         let (wide, high) = (most.min(width), (most / width).max(1));
         (self.y0..self.y1).step_by(high as usize).flat_map(move |y0| (self.x0..self.x1).step_by(wide as usize).map(move |x0| {
@@ -164,6 +165,11 @@ impl Box64 {
     fn rect(&self) -> Rect {
         Rect { x: self.x0 as i32, y: self.y0 as i32, w: (self.x1 - self.x0).max(0) as i32, h: (self.y1 - self.y0).max(0) as i32 }
     }
+}
+
+/// A whole number as a place, which is no farther away than numbers of 32 bits can say, so that a few of them have a sum.
+pub(crate) fn pixel(v: f64) -> i64 {
+    v.clamp(-1e9, 1e9) as i64
 }
 
 /// The surfaces of groups that are over, for the next ones, each with the batch that it was last used in.
@@ -544,7 +550,7 @@ impl Surface {
         if !gpu::PAINTS {
             return self.fail(-abi::errno::ENODEV);
         }
-        let each = abi::paint::steps(source, flags, block) + 1 + abi::paint::CLIP_STEPS * self.rounds.len() as u64;
+        let each = Price(abi::paint::steps(source, flags, block)) + Price(1) + self.clip_price();
         for rect in rects {
             for band in rect.bands(each) {
                 crate::work::add(1);
@@ -552,6 +558,11 @@ impl Surface {
             }
             self.mark(*rect);
         }
+    }
+
+    /// What the round clips take of each pixel.
+    fn clip_price(&self) -> Price {
+        Price(abi::paint::CLIP_STEPS) * self.rounds.len() as u64
     }
 
     /// The current clip (the whole surface while the clip stack is empty).
@@ -626,8 +637,8 @@ impl Surface {
         // Coverage on a group has to leave the alpha that it makes, and not 255.
         let over = self.group && pipe == abi::pipeline::COVERAGE;
         let pipe = if over { abi::pipeline::COVERAGE_OVER } else { pipe };
-        let steps = steps + abi::paint::CLIP_STEPS * self.rounds.len() as u64;
-        let (mut instances, mut taken) = (Vec::new(), 0);
+        let steps = Price(steps) + self.clip_price();
+        let (mut instances, mut taken) = (Vec::new(), Price::NONE);
         let mut send = |instances: &mut Vec<bgl::Instance>| {
             if !instances.is_empty() {
                 crate::work::add(instances.len() as u64);
@@ -638,10 +649,10 @@ impl Surface {
         for (whole, mut params) in parts {
             if over { params[4] = 0; }
             for band in whole.bands(steps) {
-                let cost = ((band.x1 - band.x0) * (band.y1 - band.y0)) as u64 * steps;
-                if taken + cost > abi::limits::WORK / 2 {
+                let cost = Price::pixels(&band) * steps.0;
+                if taken + cost > Price(abi::limits::WORK / 2) {
                     send(&mut instances);
-                    taken = 0;
+                    taken = Price::NONE;
                 }
                 instances.push(bgl::Instance { rect: band.corners(), params });
                 taken += cost;

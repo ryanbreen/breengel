@@ -13,7 +13,7 @@ use breengel_system::gpu::{self, abi};
 
 use crate::blit::Source;
 use crate::color::Color;
-use crate::surface::{steps, Box64, Rect, Surface};
+use crate::surface::{pixel, steps, Box64, Rect, Surface};
 use crate::work;
 pub use crate::matrix::Matrix;
 use crate::matrix::{ceil, exp, floor, sqrt};
@@ -332,15 +332,13 @@ pub(crate) fn bounds(matrix: &Matrix, area: &Area) -> Box64 {
     let ((x0, x1), (y0, y1)) = (least_and_most(p, 0), least_and_most(p, 1));
     // An edge that turns covers a little of the next pixel too.
     let more = if matrix.is_level() { 0.0 } else { 0.5 };
-    let far = |v: f64| v.clamp(-1e9, 1e9) as i64;
-    Box64 { x0: far(floor(x0 - more + 1e-4)), y0: far(floor(y0 - more + 1e-4)), x1: far(ceil(x1 + more - 1e-4)), y1: far(ceil(y1 + more - 1e-4)) }
+    Box64 { x0: pixel(floor(x0 - more + 1e-4)), y0: pixel(floor(y0 - more + 1e-4)), x1: pixel(ceil(x1 + more - 1e-4)), y1: pixel(ceil(y1 + more - 1e-4)) }
 }
 /// The pixels that are all inside an area, whose sides are level.
 pub(crate) fn within(matrix: &Matrix, area: &Area) -> Box64 {
     let p = corners_of(matrix, area);
     let ((x0, x1), (y0, y1)) = (least_and_most(p, 0), least_and_most(p, 1));
-    let far = |v: f64| v.clamp(-1e9, 1e9) as i64;
-    let b = Box64 { x0: far(ceil(x0)), y0: far(ceil(y0)), x1: far(floor(x1)), y1: far(floor(y1)) };
+    let b = Box64 { x0: pixel(ceil(x0)), y0: pixel(ceil(y0)), x1: pixel(floor(x1)), y1: pixel(floor(y1)) };
     if b.is_empty() { Box64::EMPTY } else { b }
 }
 

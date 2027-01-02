@@ -59,7 +59,7 @@ const TEXEL: u64 = 4;
 /// The work of one pixel of `BOX_FILTER`, which is the mean of a part of the texture. It takes the sides of the
 /// texture's rectangle and then those of the picture that is made of it, none of which is 0.
 pub const fn box_steps([from_w, from_h, w, h]: [u32; 4]) -> u64 {
-    (32 + from_w.div_ceil(w) as u64 * from_h.div_ceil(h) as u64) * TEXEL
+    (from_w.div_ceil(w) as u64 * from_h.div_ceil(h) as u64).saturating_add(32).saturating_mul(TEXEL)
 }
 pub fn overlap(a: [u32; 4], b: [u32; 4]) -> bool {
     a[0] < b[2] && b[0] < a[2] && a[1] < b[3] && b[1] < a[3]
