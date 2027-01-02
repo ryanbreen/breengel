@@ -46,7 +46,7 @@ fn the_device_draws_what_the_catalog_says() {
             };
             let mut a = [0u32; 16];
             match pipe {
-                p::SOLID => {}
+                p::SOLID | p::SOLID_OVER => {}
                 p::COPY => a[..2].fill_with(|| near(-30, 10)),
                 p::COPY_SCALED => a[..2].fill_with(|| near(-20, 60)),
                 p::LINE | p::TRIANGLE => a[..if pipe == p::LINE { 4 } else { 6 }].fill_with(|| near(-20, 110)),
@@ -62,7 +62,7 @@ fn the_device_draws_what_the_catalog_says() {
                 p::COPY_SCALED => a[2..5].copy_from_slice(&[3, 4, random.within(1, 5) as u32]),
                 p::NEAREST_SCALED => a[2..8].copy_from_slice(&[random.within(1, 70) as u32, random.within(1, 50) as u32, 3, 2, 31, 27]),
                 p::BOX_FILTER => a[2..8].copy_from_slice(&[random.within(1, 31) as u32, random.within(1, 27) as u32, 3, 2, 31, 27]),
-                p::OVER | p::OVER_STRAIGHT => a[2..4].copy_from_slice(&[2, 5]),
+                p::OVER | p::OVER_STRAIGHT | p::COVERAGE_OVER => a[2..4].copy_from_slice(&[2, 5]),
                 p::COVERAGE => a[2..5].copy_from_slice(&[2, 5, round / p::COUNT % 2]),
                 p::BITMAP_TEXT if round / p::COUNT % 2 == 0 => a[2..8].copy_from_slice(&[1, 3, 5, 7, random.within(1, 4) as u32, 0]),
                 p::BITMAP_TEXT => a[2..8].copy_from_slice(&[1, 3, 9, 16, random.within(1, 3) as u32, 1]),
@@ -86,6 +86,7 @@ fn the_device_draws_what_the_catalog_says() {
             let (texture, source) = match pipe {
                 p::BITMAP_TEXT => &single,
                 p::COVERAGE if a[4] == 0 => &single,
+                p::COVERAGE_OVER if round / p::COUNT % 2 == 0 => &single,
                 _ => &colored,
             };
             let rect = footprint(pipe, &a, rect, source.width as i64, source.height as i64);

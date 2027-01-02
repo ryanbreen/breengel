@@ -272,9 +272,8 @@ impl Canvas<'_> {
             shapes::fill_rect(self.fb, (x * n) as i32, (y * n) as i32, (w * n) as i32, (h * n) as i32, c);
         }
     }
-    /// A one-pixel logical line, drawn n pixels thick. `line` weighs 8192 steps a fragment of
-    /// its box, so each of the n x n lines is drawn in bands of rows, each a submission of at
-    /// most 2^17 fragments; a clip leaves the pixels of the line it crosses unchanged (the
+    /// A one-pixel logical line, drawn n pixels thick. Each of the n x n lines is drawn in bands
+    /// of rows, each a submission of at most 2^17 fragments; a clip leaves the pixels of the line it crosses unchanged (the
     /// pipeline starts from the line's first step inside it). Drawn outside a batch.
     fn line(&mut self, x0: i32, y0: i32, x1: i32, y1: i32, c: Color) {
         let n = self.n as i32;
@@ -362,9 +361,8 @@ impl Canvas<'_> {
         }
     }
     /// Picture `p` with its top left at logical (x, y), each picture pixel `scale` logical
-    /// pixels square. `copy_scaled` weighs 8192 steps a fragment, so a large picture goes in
-    /// bands of rows, each a submission of at most 2^17 fragments (2^30 steps), within the
-    /// core's 2^31 work cap.
+    /// pixels square. A large picture goes in bands of rows, each a submission of at most
+    /// 2^17 fragments.
     fn picture(&mut self, p: &Picture<'_>, x: usize, y: usize, scale: usize) {
         let s = (scale * self.n) as i64;
         let (dx, dy) = (((x - self.origin.0) * self.n) as i64, ((y - self.origin.1) * self.n) as i64);

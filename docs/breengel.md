@@ -306,7 +306,7 @@ wrapper, which counts calls and bytes per thread.
 **The independent square.** Four independently specified edges surround a 1,022 px square
 at (1,1) within a 1,024×1,024 target. The CPU crossing bound is **214,084**, with at least
 8,192 sub-scanline visits. There are 16 crossings per interior row, on 1,022 rows. The exact
-GPU estimate is `8192 × (1024² + 1024 × 16 × 1022) + 1024²` = **145,761,501,184**, including
+GPU estimate is `p × (1024² + 1024 × 16 × 1022) + 1024²` = `p` × **17,793,024** + 1,048,576, where `p` is a crossing's price in [stream.md](stream.md), including
 the blend copy. It is summed over submissions individually below the unchanged 2³¹ cap.
 Neither omitting CPU crossing/sort work nor omitting GPU span fill can satisfy both checks.
 

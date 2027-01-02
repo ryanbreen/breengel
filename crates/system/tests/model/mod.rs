@@ -101,6 +101,11 @@ pub fn model(pipe: u32, word: u32, a: &[u32; 16], x: i128, y: i128, under: Pixel
             }
             out
         }
+        p::COVERAGE_OVER | p::SOLID_OVER => {
+            let f = if pipe == p::SOLID_OVER { 255 } else { source.at(dx + s(2), dy + s(3))[0] };
+            let t = color.map(|c| div255(c * f));
+            [0, 1, 2, 3].map(|i| (t[i] + div255(under[i] * (255 - t[3]))).min(255))
+        }
         p::COVERAGE => {
             let f = source.at(dx + s(2), dy + s(3));
             mix(color, if a[4] != 0 { f } else { [f[0]; 4] }, under)
@@ -207,7 +212,7 @@ pub fn footprint(pipe: u32, a: &[u32; 16], rect: [i32; 4], width: i64, height: i
     let have = match pipe {
         p::COPY => [-s(0), -s(1), width - s(0), height - s(1)],
         p::COPY_SCALED => [s(0) - s(2) * s(4), s(1) - s(3) * s(4), s(0) + (width - s(2)) * s(4), s(1) + (height - s(3)) * s(4)],
-        p::OVER | p::OVER_STRAIGHT | p::COVERAGE => [s(0) - s(2), s(1) - s(3), s(0) - s(2) + width, s(1) - s(3) + height],
+        p::OVER | p::OVER_STRAIGHT | p::COVERAGE | p::COVERAGE_OVER => [s(0) - s(2), s(1) - s(3), s(0) - s(2) + width, s(1) - s(3) + height],
         _ => return rect,
     };
     debug_assert!(draw::sampled(pipe));

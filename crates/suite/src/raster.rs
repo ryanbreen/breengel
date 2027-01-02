@@ -637,7 +637,10 @@ fn raster_extreme_work_bound() -> CaseResult {
             if emitted > area || (area == 0 && draws != 0) || (written != 0 && draws == 0) {
                 return Err(format!("{name} emitted {emitted} fragments in {draws} draws for clipped area {area}"));
             }
-            let weight=if name.starts_with("draw_line") || name.starts_with("blit_scaled") {8192}else if name.contains("circle") {2048}else if name.starts_with("rounded_rect") {4096}else if name.starts_with("gradient_v") {32768}else if name.starts_with("font::") {256}else{1};
+            let pipe={use bgl::pipeline as p;
+                if name.starts_with("draw_line") {p::LINE}else if name.starts_with("blit_scaled") {p::COPY_SCALED}else if name.contains("circle") {p::CIRCLE_FILL}
+                else if name.starts_with("rounded_rect") {p::ROUNDED_RECT}else if name.starts_with("gradient_v") {p::GRADIENT_V}else if name.starts_with("font::") {p::COVERAGE}else{p::COPY}};
+            let weight=breengel_system::gpu::abi::draw::steps(pipe).expect("a pipeline of the catalog");
             let estimate=after.work_estimate-before.work_estimate;
             if estimate < emitted || estimate>area*(weight+1) {
                 return Err(format!("{name} undercounted its GPU work estimate"));
@@ -1340,8 +1343,10 @@ fn independent_glyph(file: &[u8], glyph: u16) -> Result<(u64, u64), String> {
     Ok((bytes, points))
 }
 
+const CROSSING: u64 = match breengel_system::gpu::abi::draw::steps(bgl::pipeline::COVERAGE_SPANS) { Some(steps) => steps, None => 0 };
+
 /// §1.4 coverage_spans: each row visits its eight sub-scanlines' crossings;
-/// each fragment costs 8192 times (one plus that count), plus one scratch copy.
+/// each fragment costs a crossing's steps times (one plus that count), plus one scratch copy.
 /// Count segment crossings independently of coverage, sorting and pixel generation.
 fn glyph_gpu_bound(segments: &[libfont::outline::LineSegment], width: usize, height: usize) -> u64 {
     let mut crossing_rows = 0u64;
@@ -1353,7 +1358,7 @@ fn glyph_gpu_bound(segments: &[libfont::outline::LineSegment], width: usize, hei
         }
     }
     let area = width as u64 * height as u64;
-    8192 * (area + width as u64 * crossing_rows) + area
+    CROSSING * (area + width as u64 * crossing_rows) + area
 }
 
 fn glyph_gpu_work(before: &breengel_system::gpu::Counters, after: &breengel_system::gpu::Counters,
@@ -2809,8 +2814,7 @@ fn font_parser_work_bound() -> CaseResult {
     ensure((8_192..=214_084).contains(&steps),"7",format!("square took {steps} CPU crossing steps; bound is [8192,214084]"))?;
     let gpu_after=crate::gpu_checks::counters().cite("7")?;
     // 1022 interior rows, 16 crossings per row, 1024 pixels per row; one scratch copy per pixel.
-    const EXPECTED:u64=8192*(1024*1024+1024*16*1022)+1024*1024;
-    ensure(EXPECTED==145_761_501_184,"7","independent square GPU formula is wrong")?;
+    const EXPECTED:u64=CROSSING*17_793_024+1024*1024;
     ensure(gpu_after.work_estimate-gpu_before.work_estimate==EXPECTED,"7",
         format!("square GPU work is {}; expected exactly {EXPECTED}, split across submissions below 2^31",gpu_after.work_estimate-gpu_before.work_estimate))?;
     let mut corpus = Vec::new();

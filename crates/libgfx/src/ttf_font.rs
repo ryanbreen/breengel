@@ -191,9 +191,10 @@ impl Run {
             let table = CrossingTable::new(segments, row, count);
             // Crossings on each row: the difference of its first sub-scanline offsets.
             let offset = |i: usize| u32::from_le_bytes(table.bytes()[4 * i..4 * i + 4].try_into().unwrap()) as u64;
-            // Each pixel costs 8192 per crossing on its row plus 8192 for accumulation, and the
+            // Each pixel costs as much as a crossing, and that for each crossing on its row, and the
             // blend copies it once.
-            let pixel: Vec<u64> = (0..count).map(|r| 8192 * (1 + offset(8 * (r + 1)) - offset(8 * r)) + 1).collect();
+            let each = steps(pipeline::COVERAGE_SPANS) - 1;
+            let pixel: Vec<u64> = (0..count).map(|r| each * (1 + offset(8 * (r + 1)) - offset(8 * r)) + 1).collect();
             let draw = Draw::Spans { table: self.tables.len(), origin: [ox, oy + row as i32, width as i32, count as i32] };
             self.tables.push(table);
             let mut band = |x0: usize, x1: usize, r0: usize, r1: usize| {
@@ -263,8 +264,6 @@ impl Run {
         let at = |r: &Region| [r.x as i32, r.y as i32];
         let rect = |r: &Region, rw: i32| [r.x as i32, r.y as i32, r.x as i32 + rw, r.y as i32 + h];
         let params = |values: &[i32]| { let mut p = [0; 8]; p[..values.len()].copy_from_slice(values); p };
-        // Per-pixel weights in gpu-abi.md: solid and copy 1, nearest_scaled 8192, coverage 256
-        // plus its blend copy.
         self.banded(&packed, rect(&packed, w), 1, Draw::Solid(word(Color::BLACK)));
         let [px, py] = at(&padded);
         let [wx, wy] = at(&wide);
@@ -275,13 +274,13 @@ impl Run {
         let [mx, my] = at(&mask);
         let [kx, ky] = at(&packed);
         for channel in 0..3 {
-            self.banded(&sample, rect(&sample, w), 8192, Draw::Sampled { pipeline: pipeline::NEAREST_SCALED, color: 0,
+            self.banded(&sample, rect(&sample, w), steps(pipeline::NEAREST_SCALED), Draw::Sampled { pipeline: pipeline::NEAREST_SCALED, color: 0,
                 texture: padded.target.handle(), params: params(&[sx, sy, w, h, px + channel, py, 3 * w, h]) });
             let color = match channel { 0 => Color::rgb(0,255,255), 1 => Color::rgb(255,0,255), _ => Color::rgb(255,255,0) };
             self.banded(&mask, rect(&mask, w), 1, Draw::Solid(word(color)));
-            self.banded(&sample, rect(&sample, w), 257, Draw::Sampled { pipeline: pipeline::COVERAGE, color: 0xff000000,
+            self.banded(&sample, rect(&sample, w), steps(pipeline::COVERAGE), Draw::Sampled { pipeline: pipeline::COVERAGE, color: 0xff000000,
                 texture: mask.target.handle(), params: params(&[sx, sy, mx, my, 1]) });
-            self.banded(&packed, rect(&packed, w), 257, Draw::Sampled { pipeline: pipeline::COVERAGE, color: 0xffffffff,
+            self.banded(&packed, rect(&packed, w), steps(pipeline::COVERAGE), Draw::Sampled { pipeline: pipeline::COVERAGE, color: 0xffffffff,
                 texture: sample.target.handle(), params: params(&[kx, ky, sx, sy, 1]) });
         }
         Ok(packed)
@@ -959,7 +958,7 @@ pub fn draw_cells(fb: &mut Surface, font: &mut CachedFont, cells: &[CellGlyph],
             let visible = whole.intersect(&clip);
             if visible.is_empty() { continue; }
             let [x0, y0, x1, y1] = visible.corners();
-            let cost = 257 * ((x1 - x0) as u64) * ((y1 - y0) as u64);
+            let cost = steps(pipeline::COVERAGE) * ((x1 - x0) as u64) * ((y1 - y0) as u64);
             if cost > abi::limits::WORK / 2 {
                 // The scalar path bands an oversized glyph within the same budget.
                 fb.push_clip(crate::surface::Rect::new(cell.x, cell.y, cell_w as i32, cell_h as i32));

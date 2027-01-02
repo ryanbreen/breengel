@@ -17,9 +17,10 @@ A new system is a third crate with the same names. `crates/suite` then says whet
 | `gpu::context_create_for`, `context_destroy` | a context, which submissions are made in | a kernel context | a command queue that all contexts share | one `VkDevice` and queue, a command pool for each context |
 | `gpu::target_create`, `texture_create`, `buffer_create`, `resource_destroy` | [resources](stream.md#resources) | kernel objects | `MTLTexture`, `MTLBuffer` | `VkImage`, `VkBuffer`, and memory. Destroying waits for the last fence that uses it |
 | `gpu::upload` | pixels or bytes into a resource, in order with submissions | `IMAGE_UPLOAD` | shared memory and a blit | a staging buffer and `vkCmdCopyBufferToImage` |
-| `gpu::submit` | checks and draws [a stream](stream.md) | the kernel checks it and writes the device's commands | `stream::walk` checks it and fills instances, then one render encoder for each run of targets | the same walk, `vkCmdBeginRendering`, one pipeline for each of the 16, and instances in a storage buffer |
+| `gpu::submit` | checks and draws [a stream](stream.md) | the kernel checks it and writes the device's commands | `stream::walk` checks it and fills instances, then one render encoder for each run of targets | the same walk, `vkCmdBeginRendering`, one pipeline for each of the 18 and one for each source of `PAINT`, and instances in a storage buffer |
 | `gpu::wait` | until a fence is done, or a time | a kernel fence | `waitUntilCompleted`, or a handler | a timeline semaphore and `vkWaitSemaphores` |
 | `gpu::readback` | pixels of a target as `B, G, R, A` | a copy by the device | a blit into shared memory | `vkCmdCopyImageToBuffer` into host memory |
+| `gpu::PAINTS` | whether it takes [`PAINT`, `CLIP`, and the two pipelines that go with them](stream.md#paint-and-clip) | `false` | `true` | `true` |
 | `gpu::BLENDS_IN_ORDER` | whether [one draw may overlap itself](stream.md#order) | `false` | `true`: a tile's pixels are read in the order of the draws | `false` at first: the target is read as an input attachment, with a barrier between draws. `VK_EXT_rasterization_order_attachment_access` makes it `true`, where a driver has it |
 | `gpu::current_mode`, `modes`, `set_mode` | the screen's size and scale | the kernel's modes | the screen's. `set_mode` changes only what the program lays out for | `wl_output` |
 | `window::create`, `destroy`, `set_title`, `register`, `resize` | a window and its target | system call 414 | `NSWindow`, and a target of its own | `wl_surface` with `xdg_toplevel`. The title bar is the compositor's by `xdg-decoration`, or BreenGL's own where that is missing |
@@ -95,8 +96,8 @@ methods.
 
 ## What differs from system to system
 
-- **A command that cannot be given equally.** There is none. All 16 pipelines give the same bytes on Metal as on the CPU reference
-  and on Breenix's drivers. Two of them need more than most graphics libraries promise: `COVERAGE_SPANS` needs single
+- **A command that cannot be given equally.** There is none. All 18 pipelines and `PAINT` give the same bytes on Metal as on the CPU reference,
+  and the first 16 on Breenix's drivers. Two of them need more than most graphics libraries promise: `COVERAGE_SPANS` needs single
   precision without fused multiplications, and blending needs to read the target in the shader, because the blending that devices
   have built in rounds as it likes.
 - **Blending in order** is the one difference that the library sees. Where it is `false`, a blended command whose rectangles

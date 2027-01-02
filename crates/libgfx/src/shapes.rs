@@ -238,7 +238,7 @@ pub fn rounded_rows(x: i32, y: i32, w: i32, h: i32, r: i32) -> alloc::vec::Vec<[
 }
 
 /// The parts of `b` outside `hole`: at most four boxes.
-fn minus(b: Box64, hole: Box64) -> impl Iterator<Item = Box64> {
+pub(crate) fn minus(b: Box64, hole: Box64) -> impl Iterator<Item = Box64> {
     let cut = b.intersect(&hole);
     let parts = if cut.is_empty() {
         [b, Box64::EMPTY, Box64::EMPTY, Box64::EMPTY]
@@ -278,8 +278,7 @@ fn shade_boxes(fb: &mut Surface, whole: Box64, boxes: &[Box64], color: Color, al
     };
     let tile = SHADE_TILE as i64;
     let source = (level * SHADE_TILE) as u32;
-    // Coverage costs 256 steps a pixel and its blend one more (ttf_font::draw_atlas).
-    let budget = abi::limits::WORK / 2 / 257;
+    let budget = abi::limits::WORK / 2 / steps(pipeline::COVERAGE);
     let mut instances: alloc::vec::Vec<Instance> = alloc::vec::Vec::new();
     let mut area = 0u64;
     let send = |fb: &mut Surface, instances: &mut alloc::vec::Vec<Instance>| {

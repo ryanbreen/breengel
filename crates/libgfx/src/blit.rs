@@ -172,15 +172,14 @@ pub fn blit_stretched(dst: &mut Surface, src: &dyn Source, to: Rect, from: Rect)
     }
     // The box filter writes no alpha, so a plain copy, which a transparent source may need, is not its work.
     let shrinks = from.w >= to.w && from.h >= to.h && (from.w, from.h) != (to.w, to.h);
+    let bin = if shrinks { (from.w as u64).div_ceil(to.w as u64) * (from.h as u64).div_ceil(to.h as u64) } else { 0 };
     let (pipe, cost) = if shrinks {
-        let bin = (from.w as u64).div_ceil(to.w as u64) * (from.h as u64).div_ceil(to.h as u64);
-        (pipeline::BOX_FILTER, 16384 + bin * steps(pipeline::BOX_FILTER))
+        (pipeline::BOX_FILTER, (32 + bin) * steps(pipeline::BOX_FILTER))
     } else {
         (pipeline::NEAREST_SCALED, steps(pipeline::NEAREST_SCALED))
     };
     // A device gives up on a pixel that is the mean of more than about a million (docs/stream.md): that is shrunk twice.
-    const PIXEL: u64 = 1 << 29;
-    if cost > PIXEL {
+    if bin > 1 << 20 {
         let once = |from: i32, to: i32| (to as i64 * 512).min(from as i64) as i32;
         let between = Rect { x: 0, y: 0, w: once(from.w, to.w), h: once(from.h, to.h) };
         match Surface::new(between.w as usize, between.h as usize, Format::BGRX) {

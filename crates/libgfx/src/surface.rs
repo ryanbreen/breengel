@@ -613,19 +613,20 @@ mod tests {
         struct Resources;
         impl Resolver for Resources {
             fn target(&self, handle: u64) -> Option<TargetInfo> {
-                (handle == 1).then_some(TargetInfo { width: 256, height: 128, invalid: false, format: abi::format::B8G8R8A8 })
+                (handle == 1).then_some(TargetInfo { width: 16_384, height: 16_384, invalid: false, format: abi::format::B8G8R8A8 })
             }
             fn source(&self, _: u64) -> Option<SourceInfo> { None }
             fn buffer_size(&self, _: u64) -> Option<u64> { None }
             fn buffer_rect(&self, _: u64, _: u64) -> [i32; 4] { unreachable!() }
         }
         // Two of these shapes fit a stream with what its commands and its target count, and three do not.
+        const TALL: i32 = 12_000;
         let mut params = [0; 16];
-        params[1] = 127;
+        params[1] = TALL as u32;
         params[2] = 0xffffffff;
-        let mut shape = alloc::vec![8, 6, 0, 0, 256, 127];
+        let mut shape = alloc::vec![8, 6, 0, 0, 16_384, TALL as u32];
         abi::draw::encode(&mut shape, pipeline::GRADIENT_V, 0xff000000, 0, 0, 0,
-            &[Instance { rect: [0, 0, 256, 127], params }]);
+            &[Instance { rect: [0, 0, 16_384, TALL], params }]);
         let segments = alloc::vec![shape.clone(), shape.clone(), shape];
         let mut accepted = 0;
         let mut refused = 0;

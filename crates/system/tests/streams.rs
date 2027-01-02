@@ -14,8 +14,8 @@ mod model;
 use std::collections::BTreeMap;
 
 use breengel_system::gpu::{self, abi};
-use abi::{draw::{self, Instance}, errno, format, limits, pipeline as p, stream::{self, cmd, encode, Blending, SourceInfo, TargetInfo}, upload_source};
-use libgfx_ref::{blit, color::Color, framebuf::{Format, FrameBuf, Rect}, shapes};
+use abi::{draw::{self, Instance}, errno, format, limits, paint::{self, blend, block, flags, source}, pipeline as p, stream::{self, cmd, encode, Blending, SourceInfo, TargetInfo}, upload_source};
+use libgfx_ref::{blit, paint as reference_paint, color::Color, framebuf::{Format, FrameBuf, Rect}, shapes};
 use model::{footprint, model, split, Picture, Pixel, Random};
 
 /// A target or a texture, with what it holds: red, green, blue, and alpha.
@@ -50,6 +50,8 @@ struct World {
     buffers: BTreeMap<u64, Vec<u32>>,
     /// Where each glyph's table is, and its size.
     glyphs: Vec<(u32, u32, u32)>,
+    /// The clips that hold.
+    holds: Vec<u32>,
 }
 impl stream::Resolver for World {
     fn target(&self, handle: u64) -> Option<TargetInfo> {
@@ -79,7 +81,7 @@ fn bytes(words: &[u32]) -> Vec<u8> {
 impl World {
     fn new(random: &mut Random) -> Self {
         let context = gpu::context_create_for(0).expect("a device");
-        let mut world = World { context, images: BTreeMap::new(), targets: vec![], colored: vec![], single: vec![], buffers: BTreeMap::new(), glyphs: vec![] };
+        let mut world = World { context, images: BTreeMap::new(), targets: vec![], colored: vec![], single: vec![], buffers: BTreeMap::new(), glyphs: vec![], holds: vec![] };
         for (width, height, format) in [(48, 32, format::B8G8R8A8), (21, 37, format::B8G8R8A8), (32, 20, format::R8G8B8A8)] {
             let handle = gpu::target_create(format, width, height).unwrap();
             world.targets.push(handle);
@@ -140,7 +142,9 @@ impl World {
                 let (x, y) = (random.within(-9, width), random.within(-9, height));
                 [x, y, x + random.within(0, 40), y + random.within(0, 30)]
             };
-            match random.next() % 20 {
+            match random.next() % 28 {
+                20 | 21 => self.clips(random, &mut words),
+                22..=27 => self.paint_command(random, &mut words, target, rect),
                 0 => {
                     target = any(random, &self.targets);
                     encode::begin(&mut words, target);
@@ -194,6 +198,7 @@ impl World {
         let lcd = random.next() as u32 & 1;
         let texture = match pipe {
             p::COVERAGE if lcd == 0 => pick(random, &self.single),
+            p::COVERAGE_OVER if lcd == 0 => pick(random, &self.single),
             p::BITMAP_TEXT => pick(random, &self.single),
             _ if draw::sampled(pipe) => self.source(random, target),
             _ => 0,
@@ -218,7 +223,7 @@ impl World {
                 p::COPY_SCALED => a[..5].copy_from_slice(&[near(random, -20, 40), near(random, -20, 40), tx, ty, random.within(1, 6) as u32]),
                 p::NEAREST_SCALED => a[..8].copy_from_slice(&[near(random, -15, 30), near(random, -15, 30), random.within(1, 70) as u32, random.within(1, 50) as u32, tx, ty, w, h]),
                 p::BOX_FILTER => a[..8].copy_from_slice(&[near(random, -15, 30), near(random, -15, 30), random.within(1, w.into()) as u32, random.within(1, h.into()) as u32, tx, ty, w, h]),
-                p::OVER | p::OVER_STRAIGHT => a[..4].copy_from_slice(&[near(random, -15, 40), near(random, -15, 40), tx, ty]),
+                p::OVER | p::OVER_STRAIGHT | p::COVERAGE_OVER => a[..4].copy_from_slice(&[near(random, -15, 40), near(random, -15, 40), tx, ty]),
                 p::COVERAGE => a[..5].copy_from_slice(&[near(random, -15, 40), near(random, -15, 40), tx, ty, lcd]),
                 p::BITMAP_TEXT => a[..8].copy_from_slice(&[near(random, -15, 40), near(random, -15, 40), tx, ty, if lcd == 0 { w.min(8) } else { w }, h, random.within(1, 4) as u32, lcd]),
                 p::COVERAGE_SPANS => a[..5].copy_from_slice(&[near(random, -15, 40), near(random, -15, 40), glyph.1, glyph.2, glyph.0]),
@@ -241,6 +246,102 @@ impl World {
         };
         let (buffer, bytes) = if pipe == p::COVERAGE_SPANS { (self.buffer(1), 4 * self.buffers[&self.buffer(1)].len() as u32) } else { (0, 0) };
         draw::encode(words, pipe, color, texture, buffer, bytes, &instances);
+    }
+
+    /// A shape about as large as a target, by a matrix that moves, turns, and scales.
+    fn shape(random: &mut Random) -> [u32; block::SHAPE] {
+        let n = |random: &mut Random, low: i64, high: i64, of: f32| random.within(low, high) as f32 / of;
+        let mut s = [0f32; block::SHAPE];
+        let (x, y) = (n(random, -40, 120, 4.0), n(random, -40, 120, 4.0));
+        if random.next() % 2 == 0 {
+            let by = [1.0, 1.0, 0.5, 2.0][random.next() as usize % 4];
+            (s[0], s[4], s[2], s[5]) = (by, by, n(random, -20, 20, 2.0), n(random, -20, 20, 2.0));
+            (s[18], s[19]) = (1.0 / by, 1.0 / by);
+        } else {
+            s[..6].fill_with(|| n(random, -300, 300, 128.0));
+            (s[2], s[5]) = (s[2] * 10.0, s[5] * 10.0);
+            (s[18], s[19]) = (n(random, 1, 300, 64.0), n(random, 1, 300, 64.0));
+        }
+        let (w, h) = (n(random, 0, 160, 4.0), n(random, 0, 160, 4.0));
+        (s[6], s[7], s[8], s[9]) = (x, y, x + w, y + h);
+        if random.next() % 2 == 0 {
+            s[10..18].fill_with(|| n(random, 0, 60, 4.0));
+        }
+        s.map(f32::to_bits)
+    }
+
+    fn clips(&self, random: &mut Random, words: &mut Vec<u32>) {
+        let shapes: Vec<_> = (0..random.within(0, 3)).map(|_| Self::shape(random)).collect();
+        paint::encode_clips(words, &shapes);
+    }
+
+    fn paint_command(&self, random: &mut Random, words: &mut Vec<u32>, target: u64, mut rect: impl FnMut(&mut Random) -> [i32; 4]) {
+        let n = |random: &mut Random, low: i64, high: i64, of: f32| (random.within(low, high) as f32 / of).to_bits();
+        let premultiplied = |random: &mut Random| {
+            let [r, g, b, a] = split(random.color());
+            [(a, 24), (r * a / 255, 16), (g * a / 255, 8), (b * a / 255, 0)].iter().map(|&(v, by)| (v as u32) << by).sum::<u32>()
+        };
+        let from = random.next() as u32 % source::COUNT;
+        let mut b = vec![0; block::WORDS];
+        b[..block::SHAPE].copy_from_slice(&Self::shape(random));
+        let mut f = if random.next() % 2 == 0 { random.next() as u32 % blend::COUNT } else { 0 };
+        f |= if random.next() % 3 == 0 { flags::OPAQUE } else { 0 };
+        if random.next() % 4 == 0 {
+            f |= flags::HOLE;
+            b[block::HOLE..block::MATRIX].copy_from_slice(&Self::shape(random)[6..18]);
+        }
+        b[block::OPACITY] = if random.next() % 2 == 0 { 255 } else { random.next() as u32 % 256 };
+        let of = [1.0, 64.0, 4096.0][random.next() as usize % 3];
+        b[block::MATRIX..block::OPACITY].fill_with(|| n(random, -130, 130, of));
+        let texture = match from {
+            source::PICTURE if random.next() % 4 == 0 => self.single[random.next() as usize % 2],
+            _ if source::samples(from) => self.source(random, target),
+            _ => 0,
+        };
+        if source::stops(from) {
+            f |= if random.next() % 3 == 0 { flags::REPEAT } else { 0 };
+            let count = random.within(1, 6);
+            let mut places: Vec<f32> = (0..count).map(|_| random.within(-4, 20) as f32 / 16.0).collect();
+            places.sort_by(f32::total_cmp);
+            b[block::COUNT] = count as u32;
+            for i in 0..count as usize {
+                let apart = if i == 0 { 0.0 } else { places[i] - places[i - 1] };
+                b.extend([places[i].to_bits(), if apart > 0.0 { 1.0 / apart } else { 0.0f32 }.to_bits(), premultiplied(random)]);
+            }
+        } else if from == source::SHADOW {
+            let (w, h) = (random.within(0, 30) as f32 / 2.0, random.within(0, 30) as f32 / 2.0);
+            let r = if random.next() % 3 == 0 { 0.0 } else { w.min(h) * random.within(0, 4) as f32 / 4.0 };
+            b[block::FROM..block::TAPS].copy_from_slice(&[w.to_bits(), h.to_bits(), r.to_bits(), n(random, 1, 200, 64.0)]);
+            b[block::COLOR] = premultiplied(random);
+            f |= if random.next() % 3 == 0 { flags::INSIDE } else { 0 };
+        } else if texture != 0 {
+            let image = &self.images[&texture];
+            let (x, y) = (random.within(0, i64::from(image.width) - 1), random.within(0, i64::from(image.height) - 1));
+            let (x1, y1) = (random.within(i64::from(x) + 1, image.width.into()), random.within(i64::from(y) + 1, image.height.into()));
+            b[block::FROM..block::TAPS].copy_from_slice(&[x, y, x1, y1].map(|v| v as u32));
+            if from == source::PICTURE {
+                b[block::TAPS] = [1, 1, 1, 2, 3, 8][random.next() as usize % 6];
+                for flag in [flags::REPEAT, flags::NEAREST, flags::SOLID] {
+                    f |= if random.next() % 3 == 0 { flag } else { 0 };
+                }
+                if image.format == format::R8 || random.next() % 4 == 0 {
+                    f |= if random.next() % 2 == 0 { flags::RED } else { flags::ALPHA };
+                    b[block::COLOR] = premultiplied(random);
+                }
+            } else {
+                let places = [1.0, 0.0, random.within(-20, 30) as f32, 0.0, 1.0, random.within(-20, 30) as f32];
+                b[block::MATRIX..block::OPACITY].copy_from_slice(&places.map(f32::to_bits));
+                f |= if random.next() % 2 == 0 { flags::DOWN } else { 0 };
+                let count = random.within(1, paint::WEIGHTS as i64) as u32;
+                let side = 65_536 / (2 * count);
+                b[block::COUNT] = count;
+                b.extend((0..count).map(|i| if i == 0 { 65_536 - 2 * side * (count - 1) } else { side }));
+            }
+        } else {
+            b[block::COLOR] = premultiplied(random);
+        }
+        let rects: Vec<_> = (0..random.within(1, 3)).map(|_| rect(random)).collect();
+        paint::encode(words, from, f, texture, &b, &rects);
     }
 
     /// Change, add, or take away words.
@@ -271,11 +372,25 @@ impl World {
         let handle = |at: usize| u64::from(words[at]) | u64::from(words[at + 1]) << 32;
         let rect = |at: usize| -> [i32; 4] { core::array::from_fn(|i| words[at + i] as i32) };
         let (mut target, mut scissor) = (0, None);
+        self.holds.clear();
         let mut at = 0;
         while at < words.len() {
             let n = |i: usize| words[at + i] as usize;
             match words[at] {
-                cmd::BEGIN => (target, scissor) = (handle(at + 2), None),
+                cmd::BEGIN => {
+                    (target, scissor) = (handle(at + 2), None);
+                    self.holds.clear();
+                }
+                paint::CLIP => self.holds = words[at + 3..at + n(1)].to_vec(),
+                paint::PAINT => (0..n(6)).for_each(|i| {
+                    let block = &words[at + paint::HEADER + 4 * n(6)..at + n(1)];
+                    let source = self.images.get(&handle(at + 4)).map_or(Picture { width: 0, height: 0, one: false, bytes: vec![] }, Image::picture);
+                    self.each(target, scissor, rect(at + paint::HEADER + 4 * i), |x, y, under| {
+                        let texels = |x: u32, y: u32| source.at(x.into(), y.into()).map(|v| v as u32);
+                        let under = under.map(|v| v as u32);
+                        Some(reference_paint::paint(words[at + 2], words[at + 3], block, &reference_paint::Texels(&texels), x, y, under).map(i128::from))
+                    });
+                }),
                 cmd::SCISSOR => scissor = Some(rect(at + 2)),
                 cmd::CLEAR => self.one(target, scissor, p::SOLID, words[at + 2], 0, 0, [0, 0, 1 << 20, 1 << 20], &[0; 16], compared),
                 cmd::DRAW => (0..n(4)).for_each(|i| self.one(target, scissor, p::SOLID, words[at + 3], 0, 0, rect(at + 5 + 4 * i), &[0; 16], compared)),
@@ -326,23 +441,34 @@ impl World {
         }
         let source = self.images.get(&texture).map_or(Picture { width: 0, height: 0, one: false, bytes: vec![] }, Image::picture);
         let table = self.buffers.get(&buffer).map_or(&[][..], |words| &words[a[4] as usize / 4..]);
-        let mut pixels = image.pixels.clone();
-        for y in y0..y1 {
-            for x in x0..x1 {
-                let pixel = &mut pixels[(y * image.width + x) as usize];
-                if let Some(new) = model(pipe, color, a, x.into(), y.into(), *pixel, &source, table) {
-                    *pixel = new;
-                }
-            }
-        }
-        if let Some(frame) = self.reference(image, [x0, y0, x1, y1], pipe, color, texture, a) {
+        let table = table.to_vec();
+        let before = if self.holds.is_empty() { self.reference(image, [x0, y0, x1, y1], pipe, color, texture, a) } else { None };
+        self.each(target, scissor, rect, |x, y, under| model(pipe, color, a, x.into(), y.into(), under, &source, &table));
+        let image = &self.images[&target];
+        let pixels = &image.pixels;
+        if let Some(frame) = before {
             *compared += 1;
-            for (i, (want, got)) in frame.memory().chunks(4).zip(&pixels).enumerate() {
+            for (i, (want, got)) in frame.memory().chunks(4).zip(pixels).enumerate() {
                 let want = [want[2], want[1], want[0]].map(i128::from);
                 assert_eq!(want, got[..3], "libgfx-ref and the model differ: pipeline {pipe} {a:?} color {color:#x} at {}, {}", i as i32 % image.width, i as i32 / image.width);
             }
         }
-        self.images.get_mut(&target).expect("seen above").pixels = pixels;
+    }
+
+    /// Give each pixel of `rect` that is drawn what `f` makes of it, as far as the clips let it.
+    fn each(&mut self, target: u64, scissor: Option<[i32; 4]>, rect: [i32; 4], f: impl Fn(u32, u32, Pixel) -> Option<Pixel>) {
+        let image = self.images.get_mut(&target).expect("it was taken");
+        let s = scissor.unwrap_or([0, 0, image.width, image.height]);
+        for y in rect[1].max(s[1]).max(0)..rect[3].min(s[3]).min(image.height) {
+            for x in rect[0].max(s[0]).max(0)..rect[2].min(s[2]).min(image.width) {
+                let pixel = &mut image.pixels[(y * image.width + x) as usize];
+                let (x, y) = (x as u32, y as u32);
+                if let Some(new) = f(x, y, *pixel) {
+                    let bytes = |p: Pixel| p.map(|v| v as u32);
+                    *pixel = if self.holds.is_empty() { new } else { reference_paint::clipped(&self.holds, x, y, bytes(new), bytes(*pixel)).map(i128::from) };
+                }
+            }
+        }
     }
 
     /// The same draw by `libgfx-ref`, where that has it. Alpha is left to the model: an opaque surface has none.
