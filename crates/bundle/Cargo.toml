@@ -1,0 +1,10 @@
+[package]
+name = "breengel-bundle"
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+description = "Makes a Mac application of a BreenGL program"
+publish = false
+
+[dependencies]
+breengel-system = { path = "../system" }

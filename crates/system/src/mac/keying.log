@@ -1,0 +1,172 @@
+# What macOS 27.3.1 calls in a view for each key, and the text that the view has then. A number is the
+# key's place on the keyboard. `insert` is insertText:replacementRange:, `mark` is setMarkedText:selectedRange:
+# replacementRange:, and `do` is doCommandBySelector:. `--` begins an empty view.
+== com.apple.inputmethod.Korean.2SetKorean
+key 5: insert(ㅎ, none) -> [ㅎ]
+key 40: insert(하, 0+1) -> [하]
+key 1: insert(한, 0+1) -> [한]
+key 36: insert(한, 0+1) do(insertNewline:) -> [한]
+--
+key 5: insert(ㅎ, none) -> [ㅎ]
+key 40: insert(하, 0+1) -> [하]
+key 1: insert(한, 0+1) -> [한]
+key 123: do(moveLeft:) -> [한]
+--
+key 5: insert(ㅎ, none) -> [ㅎ]
+key 40: insert(하, 0+1) -> [하]
+key 1: insert(한, 0+1) -> [한]
+key 49: insert(한, 0+1) insert( , none) -> [한 ]
+key 5: insert(ㅎ, none) -> [한 ㅎ]
+key 40: insert(하, 2+1) -> [한 하]
+key 18: insert(하, 2+1) insert(1, none) -> [한 하1]
+--
+key 5: insert(ㅎ, none) -> [ㅎ]
+key 40: insert(하, 0+1) -> [하]
+key 1: insert(한, 0+1) -> [한]
+key 40: insert(하, 0+1) insert(나, none) -> [하나]
+--
+key 5: insert(ㅎ, none) -> [ㅎ]
+key 40: insert(하, 0+1) -> [하]
+key 1: insert(한, 0+1) -> [한]
+key 51: insert(하, 0+1) -> [하]
+key 51: insert(ㅎ, 0+1) -> [ㅎ]
+key 51: insert(ㅎ, 0+1) do(deleteBackward:) -> []
+--
+key 5: insert(ㅎ, none) -> [ㅎ]
+key 40: insert(하, 0+1) -> [하]
+key 8 command: insert(하, 0+1) do(noop:) -> [하]
+--
+key 5: insert(ㅎ, none) -> [ㅎ]
+key 40: insert(하, 0+1) -> [하]
+key 8 control: insert(하, 0+1) do(noop:) -> [하]
+--
+key 5: insert(ㅎ, none) -> [ㅎ]
+key 40: insert(하, 0+1) -> [하]
+key 48: do(insertTab:) -> [하]
+--
+key 5: insert(ㅎ, none) -> [ㅎ]
+key 40: insert(하, 0+1) -> [하]
+key 53: insert(하, 0+1) do(cancelOperation:) -> [하]
+== com.apple.inputmethod.Kotoeri.RomajiTyping.Japanese
+key 45: mark(n, 1+0, none) -> [n] marked 0+1
+key 34: mark(に, 1+0, none) -> [に] marked 0+1
+key 4: mark(にh, 2+0, none) -> [にh] marked 0+2
+key 31: mark(にほ, 2+0, none) -> [にほ] marked 0+2
+key 45: mark(にほn, 3+0, none) -> [にほn] marked 0+3
+key 49: mark(日本, 0+2, none) -> [日本] marked 0+2
+key 36: insert(日本, none) -> [日本]
+--
+key 45: mark(n, 1+0, none) -> [n] marked 0+1
+key 34: mark(に, 1+0, none) -> [に] marked 0+1
+key 36: insert(に, none) -> [に]
+key 36: do(insertNewline:) -> [に]
+--
+key 45: mark(n, 1+0, none) -> [n] marked 0+1
+key 34: mark(に, 1+0, none) -> [に] marked 0+1
+key 51: mark(, 0+0, none) -> []
+key 51: do(deleteBackward:) -> []
+key 51: do(deleteBackward:) -> []
+--
+key 0: mark(あ, 1+0, none) -> [あ] marked 0+1
+key 53: mark(あ, 1+0, none) -> [あ] marked 0+1
+key 53: mark( , 0+1, none) mark(, 0+0, none) -> []
+--
+key 0: mark(あ, 1+0, none) -> [あ] marked 0+1
+key 97: mark(あ, 1+0, none) -> [あ] marked 0+1
+key 36: insert(あ, none) -> [あ]
+--
+key 0: mark(あ, 1+0, none) -> [あ] marked 0+1
+key 38 control: mark(あ, 1+0, none) -> [あ] marked 0+1
+key 36: insert(あ, none) -> [あ]
+--
+key 45: mark(n, 1+0, none) -> [n] marked 0+1
+key 34: mark(に, 1+0, none) -> [に] marked 0+1
+key 123: mark(に, 0+1, none) -> [に] marked 0+1
+key 123: -> [に] marked 0+1
+key 49: mark(二, 0+1, none) -> [二] marked 0+1
+--
+key 38 control: do(noop:) -> []
+key 38 shift control: -> []
+key 8 command: do(noop:) -> []
+--
+key 45: mark(n, 1+0, none) -> [n] marked 0+1
+key 34: mark(に, 1+0, none) -> [に] marked 0+1
+key 8 command: -> [に] marked 0+1
+--
+key 45: mark(n, 1+0, none) -> [n] marked 0+1
+key 34: mark(に, 1+0, none) -> [に] marked 0+1
+key 48: -> [に] marked 0+1
+== com.apple.keylayout.US
+key 0: insert(a, none) -> [a]
+== com.apple.inputmethod.SCIM.ITABC
+key 45: mark(n, 1+0, none) -> [n] marked 0+1
+key 34: mark(ni, 2+0, none) -> [ni] marked 0+2
+key 4: mark(ni h, 4+0, none) -> [ni h] marked 0+4
+key 0: mark(ni ha, 5+0, none) -> [ni ha] marked 0+5
+key 31: mark(ni hao, 6+0, none) -> [ni hao] marked 0+6
+key 49: insert(你好, none) -> [你好]
+--
+key 45: mark(n, 1+0, none) -> [n] marked 0+1
+key 34: mark(ni, 2+0, none) -> [ni] marked 0+2
+key 36: insert(ni, none) -> [ni]
+--
+key 45: mark(n, 1+0, none) -> [n] marked 0+1
+key 34: mark(ni, 2+0, none) -> [ni] marked 0+2
+key 53: mark(, 0+0, none) -> []
+key 53: do(cancelOperation:) -> []
+--
+key 45: mark(n, 1+0, none) -> [n] marked 0+1
+key 34: mark(ni, 2+0, none) -> [ni] marked 0+2
+key 18: insert(你, none) -> [你]
+--
+key 43: insert(，, none) -> [，]
+key 47: insert(。, none) -> [，。]
+--
+key 45: mark(n, 1+0, none) -> [n] marked 0+1
+key 34: mark(ni, 2+0, none) -> [ni] marked 0+2
+key 8 command: mark(ni c, 4+0, none) -> [ni c] marked 0+4
+--
+key 45: mark(n, 1+0, none) -> [n] marked 0+1
+key 34: mark(ni, 2+0, none) -> [ni] marked 0+2
+key 8 control: insert(ni, none) -> [ni]
+--
+key 45: mark(n, 1+0, none) -> [n] marked 0+1
+key 34: mark(ni, 2+0, none) -> [ni] marked 0+2
+key 51: mark(n, 1+0, none) -> [n] marked 0+1
+key 51: mark(, 0+0, none) -> []
+key 51: do(deleteBackward:) -> []
+--
+key 45: mark(n, 1+0, none) -> [n] marked 0+1
+key 34: mark(ni, 2+0, none) -> [ni] marked 0+2
+key 123: mark(ni, 0+0, none) -> [ni] marked 0+2
+key 49: insert(你, none) -> [你]
+== com.apple.keylayout.French
+key 33: mark(^, 1+0, none) -> [^] marked 0+1
+key 14: insert(ê, none) -> [ê]
+key 33: mark(^, 1+0, none) -> [ê^] marked 1+1
+key 49: insert(^, none) -> [ê^]
+key 33: mark(^, 1+0, none) -> [ê^^] marked 2+1
+key 7: insert(^, none) insert(x, none) -> [ê^^x]
+key 33: mark(^, 1+0, none) -> [ê^^x^] marked 4+1
+key 33: insert(^, none) mark(^, 1+0, none) -> [ê^^x^^] marked 5+1
+== com.apple.keylayout.German
+key 24: mark(´, 1+0, none) -> [´] marked 0+1
+key 24: insert(´, none) mark(´, 1+0, none) -> [´´] marked 1+1
+key 24: insert(´, none) mark(´, 1+0, none) -> [´´´] marked 2+1
+key 14: insert(é, none) -> [´´é]
+key 45 option: mark(~, 1+0, none) -> [´´é~] marked 3+1
+key 49: insert(~, none) -> [´´é~]
+key 45 option: mark(~, 1+0, none) -> [´´é~~] marked 4+1
+key 45: insert(ñ, none) -> [´´é~ñ]
+== com.apple.keylayout.US
+key 14 option: mark(´, 1+0, none) -> [´] marked 0+1
+key 53: insert(´, none) do(cancelOperation:) -> [´]
+--
+key 14 option: mark(´, 1+0, none) -> [´] marked 0+1
+key 51: insert(´, none) do(deleteBackward:) -> []
+--
+key 14 option: mark(´, 1+0, none) -> [´] marked 0+1
+key 8 command: insert(´, none) do(noop:) -> [´]
+--
+key 14 option: mark(´, 1+0, none) -> [´] marked 0+1
+key 8 control: insert(´, none) do(noop:) -> [´]

@@ -1,0 +1,14 @@
+[package]
+name = "breengel-example"
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+description = "A small program that shows what BreenGL does in a window"
+publish = false
+
+[dependencies]
+breengel = { path = "../breengel" }
+libbui = { path = "../libbui" }
+libgfx = { path = "../libgfx" }
+libimg = { path = "../libimg" }
+libimg-encode = { path = "../libimg-encode" }

@@ -1,0 +1,3 @@
+[env]
+# Some tests count the steps or the memory of the whole process, so that they run one after another.
+RUST_TEST_THREADS = "1"

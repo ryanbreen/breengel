@@ -1,0 +1,16 @@
+[package]
+name = "libimg"
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+description = "PNG and BMP, inflate and deflate"
+
+[dependencies]
+libpixcheck = { path = "../libpixcheck" }
+
+[dev-dependencies]
+libimg-encode = { path = "../libimg-encode" }
+
+[lints.rust]
+# The image checks find their files where Breenix has them too.
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(target_os, values("breenix"))'] }

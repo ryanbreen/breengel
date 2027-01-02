@@ -1,0 +1,11 @@
+[package]
+name = "libbui"
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+description = "Widgets"
+
+[dependencies]
+libjson = { path = "../libjson" }
+libgfx = { path = "../libgfx" }
+breengel-system = { path = "../system" }
