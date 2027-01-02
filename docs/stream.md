@@ -154,7 +154,8 @@ Then each pixel counts, by its pipeline:
 
 These are what a pixel was measured to take beside one of `SOLID`, over 16.8 million pixels, rounded up. A whole screen of a gradient is
 one rectangle. A system whose device takes longer for a pipeline counts more for it, and may have a smaller limit for one pixel
-(`stream::Rules`). Breenix's kernel does both. `gpu::steps` is what a system counts, and the library divides its work by that.
+(`stream::Rules`). It may also count the texels or the crossings of a rectangle's deepest pixel once more, which a device comes to one after
+another (`Rules::depth`). Breenix's kernel does all three. `gpu::steps` is what a system counts, and the library divides its work by that.
 
 A blended command also counts the pixels that are copied for it: those of the box around its rectangles, and, where that joins
 the copy of an earlier one, the pixels between the two, which are at most 2¹⁶ for a command and 2²⁴ for a stream.

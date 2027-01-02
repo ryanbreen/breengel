@@ -28,6 +28,10 @@ pub const BLENDS_IN_ORDER: bool = true;
 pub fn steps(pipe: u32) -> Option<u64> {
     abi::draw::steps(pipe)
 }
+/// What a rectangle counts beside that (`abi::stream::Rules::depth`).
+pub fn depth(_pipe: u32) -> u64 {
+    0
+}
 /// Whether it has `PAINT`, `CLIP`, and the pipelines for colors with alpha (`abi::paint`).
 pub fn paints() -> bool {
     !WITHOUT_PAINTS.load(Relaxed)

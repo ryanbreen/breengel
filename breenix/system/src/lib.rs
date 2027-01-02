@@ -72,6 +72,10 @@ pub mod gpu {
     pub fn steps(pipe: u32) -> Option<u64> {
         abi::stream::steps(pipe)
     }
+    /// What a rectangle counts beside that (`breengel_stream::stream::Rules::depth`).
+    pub fn depth(pipe: u32) -> u64 {
+        abi::stream::depth(pipe)
+    }
 
     /// A device of Breenix's may blend the instances of one draw in any order.
     pub const BLENDS_IN_ORDER: bool = false;

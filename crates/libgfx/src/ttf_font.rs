@@ -212,12 +212,14 @@ impl Run {
             // Each pixel costs as much as a crossing, and that for each crossing on its row, and the
             // blend copies it once.
             let each = steps(pipeline::COVERAGE_SPANS) - 1;
-            let pixel: Vec<u64> = (0..count).map(|r| each * (1 + offset(8 * (r + 1)) - offset(8 * r)) + 1).collect();
+            let crossings: Vec<u64> = (0..count).map(|r| offset(8 * (r + 1)) - offset(8 * r)).collect();
+            let pixel: Vec<u64> = crossings.iter().map(|n| each * (1 + n) + 1).collect();
+            let depth = gpu::depth(pipeline::COVERAGE_SPANS);
             let draw = Draw::Spans { table: self.tables.len(), origin: [ox, oy + row as i32, width as i32, count as i32] };
             self.tables.push(table);
             let mut band = |x0: usize, x1: usize, r0: usize, r1: usize| {
                 let rect = [ox + x0 as i32, oy + (row + r0) as i32, ox + x1 as i32, oy + (row + r1) as i32];
-                let cost = (x1 - x0) as u64 * pixel[r0..r1].iter().sum::<u64>();
+                let cost = (x1 - x0) as u64 * pixel[r0..r1].iter().sum::<u64>() + depth * crossings[r0..r1].iter().max().unwrap_or(&0);
                 self.steps.push(Step { dest, rect, draw, cost });
             };
             let mut r0 = 0;

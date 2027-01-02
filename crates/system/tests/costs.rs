@@ -178,6 +178,14 @@ pub fn costliest(side: u32, wanted: Option<&str>) -> Duration {
             if i == 0 { encode::begin(w, small[0]) }
             encode::draw(w, p::SOLID, i as u32, &[[5, 5, 5, 5]; 1024])
         })),
+        ("lines on one pixel", 1024, Box::new(move |w, i| {
+            if i == 0 { encode::begin(w, small[0]) }
+            draw::encode(w, p::LINE, i as u32, 0, 0, 0, &[Instance { rect: [5, 5, 6, 6], params: [0, 0, 63, 63, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0] }; 256])
+        })),
+        ("gradients on one pixel", 1024, Box::new(move |w, i| {
+            if i == 0 { encode::begin(w, small[0]) }
+            draw::encode(w, p::GRADIENT_V, i as u32, 0, 0, 0, &[Instance { rect: [5, 5, 6, 6], params: [0, 64, 9, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0] }; 256])
+        })),
         ("triangles of a dot", 65_536, Box::new(move |w, i| {
             if i == 0 { encode::begin(w, small[0]) }
             let params = [0, 0, 900, 0, 0, 900, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
