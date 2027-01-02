@@ -202,6 +202,8 @@ impl Edges {
         all
     }
 }
+/// Whether a text, by its first letter, runs from right to left, as Arabic and Hebrew do: it stands at the right then.
+pub fn runs_backward(text: &str) -> bool { libshape::Levels::new(text, None).paragraph(0) % 2 == 1 }
 /// The edges of `text` at logical em `size` and `scale`, or `None` where the width of what is before a character says where it is.
 pub(crate) fn edges(text: &str, size: f32, scale: i32, theme: &Theme) -> Option<Edges> {
     if theme.use_bitmap_font { return None; }

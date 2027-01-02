@@ -24,4 +24,4 @@ code is safe, and nothing here has been proved or checked by a tool.
 | `shared/counting.rs`, `shared/memory.rs` | an allocator that counts, and a write that the compiler keeps | nothing more |
 | `breenix/system/src/window.rs` | the pages that a window's trees go to | nobody reads or writes the page of a buffer from `ACQUIRE` to `COMMIT`, and the kernel keeps the pages until the window is destroyed |
 
-A program built on BreenGL needs no unsafe code. `crates/example` has none.
+A program built on BreenGL needs no unsafe code. `crates/example` and `crates/example-page` have none.

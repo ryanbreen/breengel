@@ -49,6 +49,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "breengel-example-page"
+version = "0.1.0"
+dependencies = [
+ "breengel",
+ "libbui",
+ "libgfx",
+ "libimg",
+ "libimg-encode",
+]
+
+[[package]]
 name = "breengel-stream"
 version = "0.1.0"
 

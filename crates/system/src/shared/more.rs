@@ -61,9 +61,9 @@ pub struct Element {
     pub value: Said,
     /// The least and the most that a number can be.
     pub range: Option<(f64, f64)>,
-    pub bounds: crate::window_abi::Rect,
+    pub bounds: crate::window::abi::Rect,
     /// The part of it that can be seen.
-    pub shown: crate::window_abi::Rect,
+    pub shown: crate::window::abi::Rect,
     pub enabled: bool,
     pub focused: bool,
     pub selected: bool,

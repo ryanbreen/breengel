@@ -33,6 +33,14 @@ an application only if that has its mark and the same identifier, and only once 
 `breengel::app::App`, draws into a `Surface`, and describes what it shows in a tree, which is how tests and programs that read the screen, such as VoiceOver, know it. It has no code for any
 one system.
 
+`crates/example-page` is a second one: pages of text in many scripts, with links, tabs, a history, a search, and sizes of text, all in the menu
+bar, and it takes addresses from the system.
+
+```
+cargo run --release -p breengel-bundle -- breengel-example-page --name Letters --html --schemes http,https
+open target/apps/Letters.app
+```
+
 - `breengel`: windows, events, the clock, and fonts
 - `libbui`: buttons, fields, lists, menus, dialogs, and the look they share
 - `libgfx`: shapes, pictures, and text, with gradients, shadows, blurs, round clips, groups, and blend modes in `libgfx::paint`
