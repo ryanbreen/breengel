@@ -284,7 +284,7 @@ fn shade_boxes(fb: &mut Surface, whole: Box64, boxes: &[Box64], color: Color, al
     let send = |fb: &mut Surface, instances: &mut alloc::vec::Vec<Instance>| {
         if !instances.is_empty() {
             work::add(instances.len() as u64);
-            fb.submit(|c| c.draw(pipeline::COVERAGE, word(color), table.texture, 0, 0, instances));
+            fb.cover(word(color), table.texture, instances);
             instances.clear();
         }
     };

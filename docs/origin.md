@@ -33,6 +33,7 @@ displays. They were typed in as numbers early in Breenix, and the commit does no
 | Part | Made from |
 | --- | --- |
 | `stream` | the contract, and the numbers of Breenix's own command stream |
+| `libgfx/src/paint.rs`, `libgfx/src/glyphs.rs`, `libgfx/src/matrix.rs`, `libgfx-ref/src/paint.rs` | W3C's CSS Images, CSS Backgrounds and Borders, CSS Transforms, and Compositing and Blending, and the formulas in [stream.md](stream.md) |
 | `system` | Apple's reference pages and the names and numbers in its headers, for Metal, AppKit, Core Text, Core Graphics, Core Foundation, and the Objective-C runtime |
 | `system/src/mac/pipelines.metal` | the formulas in [stream.md](stream.md) |
 | `breenix/system` | Breenix's calls. Its clipboard, drags, and local time come from Breenix's `libclipboard` and `breengel` |

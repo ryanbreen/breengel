@@ -20,6 +20,8 @@ mod cache_tests;
 
 #[path = "smooth.rs"]
 pub mod smooth;
+#[path = "glyphs.rs"]
+pub mod glyphs;
 
 pub type Error = FontError;
 
@@ -28,11 +30,20 @@ pub type Error = FontError;
 /// parsed file, so two glyph caches can draw one font without holding it twice.
 /// With the flag, its glyphs are slanted: italic text for a font without a face for it.
 #[derive(Clone)]
-pub struct Font(Arc<libfont::Font>, bool);
+pub struct Font(Arc<libfont::Font>, bool, u64);
+impl libfont::path::Outlines for Font {
+    fn id(&self) -> u64 { self.2 << 1 | u64::from(self.1) }
+    fn em(&self) -> f32 { self.0.units_per_em().into() }
+    fn outline(&self, glyph: u32, path: &mut libfont::path::Path) -> Result<(), FontError> {
+        let glyph = u16::try_from(glyph).ok().filter(|&g| g < self.0.num_glyphs()).ok_or(FontError::BadGlyph)?;
+        libfont::path::Path::from_outline(&self.glyph_outline(glyph)?, path);
+        Ok(())
+    }
+}
 impl Deref for Font { type Target = libfont::Font; fn deref(&self) -> &Self::Target { &self.0 } }
 impl Font {
-    pub fn parse(bytes: &[u8]) -> Result<Self, FontError> { libfont::Font::parse(bytes).map(|f| Self(Arc::new(f), false)) }
-    pub fn slanted(&self) -> Self { Self(self.0.clone(), true) }
+    pub fn parse(bytes: &[u8]) -> Result<Self, FontError> { libfont::Font::parse(bytes).map(|f| Self(Arc::new(f), false, libfont::path::next_id())) }
+    pub fn slanted(&self) -> Self { Self(self.0.clone(), true, self.2) }
     fn glyph_outline(&self, g: u16) -> Result<libfont::outline::Outline, Error> {
         let mut outline = self.0.glyph_outline(g)?;
         if self.1 { outline.slant(self.0.units_per_em()); }
@@ -102,6 +113,8 @@ fn scratch_lock() -> Result<Held<'static, ScratchState>, Error> {
 /// Release process-local uncached glyph targets, kept shapes and crossing storage at renderer shutdown.
 pub(crate) fn retire_scratch() -> Result<(), Error> {
     *scratch_lock()? = ScratchState::new();
+    glyphs::forget();
+    crate::surface::forget_layers();
     Ok(())
 }
 
@@ -181,6 +194,10 @@ impl Run {
     /// table's rows are split into draws by their actual crossings, each draw's estimate at
     /// most half the work cap; no pixel values reach the CPU.
     fn spans(&mut self, segments: &[LineSegment], width: usize, height: usize, region: &Region) {
+        self.filled(segments, width, height, region, false);
+    }
+    /// The same by the even-odd rule, where that is asked for.
+    fn filled(&mut self, segments: &[LineSegment], width: usize, height: usize, region: &Region, even_odd: bool) {
         if width == 0 || height == 0 { return; }
         let budget = abi::limits::WORK / 2;
         let dest = self.dest(&region.target);
@@ -188,7 +205,7 @@ impl Run {
         let (ox, oy) = (region.x as i32, region.y as i32);
         for row in (0..height).step_by(rows_per_table) {
             let count = rows_per_table.min(height - row);
-            let table = CrossingTable::new(segments, row, count);
+            let table = if even_odd { CrossingTable::even_odd(segments, row, count) } else { CrossingTable::new(segments, row, count) };
             // Crossings on each row: the difference of its first sub-scanline offsets.
             let offset = |i: usize| u32::from_le_bytes(table.bytes()[4 * i..4 * i + 4].try_into().unwrap()) as u64;
             // Each pixel costs as much as a crossing, and that for each crossing on its row, and the
@@ -967,7 +984,7 @@ pub fn draw_cells(fb: &mut Surface, font: &mut CachedFont, cells: &[CellGlyph],
                 continue;
             }
             if !instances.is_empty() && work + cost > abi::limits::WORK / 2 {
-                fb.submit(|c| c.draw(pipeline::COVERAGE, word(color), page, 0, 0, &instances));
+                fb.cover(word(color), page, &instances);
                 instances.clear();
                 work = 0;
             }
@@ -979,7 +996,7 @@ pub fn draw_cells(fb: &mut Surface, font: &mut CachedFont, cells: &[CellGlyph],
             fb.mark(visible);
         }
         if !instances.is_empty() {
-            fb.submit(|c| c.draw(pipeline::COVERAGE, word(color), page, 0, 0, &instances));
+            fb.cover(word(color), page, &instances);
         }
     }
 }

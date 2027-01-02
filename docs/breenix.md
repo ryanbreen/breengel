@@ -72,6 +72,12 @@ before, with no allocation and no copy between. `tests/agreement.rs` there compa
 50,000 streams with something changed in each. This one refuses what the kernel refuses, and two things more: a source rectangle that leaves
 its texture, and a stream that costs more than its limit of work. Where both take a stream, they count the same area for it.
 
+## What its kernel does not have yet
+
+`PAINT`, `CLIP`, and the pipelines `COVERAGE_OVER` and `SOLID_OVER` of [stream.md](stream.md). Until it has them `gpu::PAINTS` is `false` there, and
+what [section 26](breengel.md#26-paints-glyphs-and-paths) adds is not drawn. Nothing that Breenix's programs draw today needs them. `breenix/system` takes the numbers of these
+commands from `crates/stream`, by way of the link `breengel`, so no link is added.
+
 ## Two changes for Gus Kit on a Mac
 
 - The folder of fonts is the one that holds `breengel::system::fonts::display()`, and not `/usr/share/fonts`.

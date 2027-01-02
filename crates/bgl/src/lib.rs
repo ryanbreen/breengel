@@ -4,7 +4,7 @@
 extern crate alloc;
 use alloc::vec::Vec;
 use gpu::abi::{draw, stream::encode};
-pub use gpu::abi::{draw::Instance, pipeline};
+pub use gpu::abi::{draw::Instance, paint, pipeline};
 use breengel_system::gpu;
 
 pub struct Context {
@@ -98,6 +98,14 @@ impl Context {
     pub fn pop_clip(&mut self) {
         self.clips.pop();
         self.scissor();
+    }
+    /// What is drawn until the next target is mixed with what was there by the coverage of these shapes.
+    pub fn round_clips(&mut self, shapes: &[[u32; paint::block::SHAPE]]) {
+        paint::encode_clips(self.out(), shapes);
+    }
+    /// One `PAINT`. Its rectangles may not overlap.
+    pub fn paint(&mut self, source: u32, flags: u32, texture: u64, block: &[u32], rects: &[[i32; 4]]) {
+        paint::encode(self.out(), source, flags, texture, block, rects);
     }
     fn scissor(&mut self) {
         let r = self.clips.last().copied().unwrap_or(self.bounds);

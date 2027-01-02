@@ -1051,3 +1051,65 @@ In Breenix's copy.
 
 The numbers are Linux's, on every system: EPERM 1, ENOENT 2, ESRCH 3, EINTR 4, EIO 5,
 EAGAIN 11, ENOMEM 12, EACCES 13, EFAULT 14, EBUSY 16, ENODEV 19, EINVAL 22, EMFILE 24, ENOSYS 38, ETIMEDOUT 110, EDQUOT 122.
+
+## 26. Paints, glyphs, and paths
+
+`libgfx::paint` and `libgfx::glyphs` draw what a page of text and pictures needs beside the shapes of section 5. Each call costs what
+its pixels cost, and a shape over a whole window is one draw. They need `gpu::PAINTS`. Without it, which is Breenix so far, a call
+that the older pipelines cannot do draws nothing, and the surface's `error` says `ENODEV`.
+
+### 26.1 Places, the matrix, and the clip
+
+Places are floats, in the units of the matrix that `push_matrix` set, and pixels without one. A matrix `[a, b, c, d, e, f]` is
+CSS's: `x' = a x + c y + e` and `y' = b x + d y + f`. It holds for `paint`, for `glyphs`, and for the place of a round clip. The calls of
+sections 5 and 8 and `push_clip` go on in pixels.
+
+`push_round_clip` sets a clip with round corners and smooth edges. It holds for everything that is drawn, by the older calls too, and at most
+eight hold at a time. A clip with square corners on whole pixels is an ordinary one and does not count.
+
+An edge covers a pixel by its distance from the pixel's center. The coverage of a straight edge is exact, and that of a corner is within 9 of 255 of
+the area, or 13 where a matrix turns and stretches it. Where two radii are longer than the side between them, all are made smaller by the same factor.
+
+### 26.2 Fills
+
+| Fill | |
+| --- | --- |
+| `Color` | one color with alpha |
+| `Linear` | along the line between two points |
+| `Radial` | from a point out to an ellipse |
+| `Conic` | clockwise round a point, in turns, where 0 is upward |
+| `Picture` | a part of a picture, stretched over a box |
+
+A gradient has 1 to 64 stops, in the order of their places. Between two stops colors are mixed premultiplied, each channel within 2 of 255 of the formula. Beyond the ends
+it has the color of the end, or begins again with `repeat`. Two stops at one place make a hard edge.
+
+A picture that is drawn larger mixes the four nearest pixels, and one that is drawn smaller has the mean of what falls on a pixel, from up to 8 x 8
+samples. With `smooth` off every pixel has the nearest one.
+
+`Texture::from_pixels` makes a picture from rows of BGRA or RGBA, premultiplied or not, and `Texture::replace` writes new pixels over a part
+of it. What was drawn before has what the picture held then.
+
+### 26.3 Style, groups, and filters
+
+`Style` has an opacity and one of the 16 blend modes of W3C's Compositing and Blending Level 1. `Surface::group` draws several things as one picture and then
+puts that down with a style. In a group, `push_clip`, round clips, and the matrix hold as outside. `Filter::Blur` blurs the group, and `Filter::Shadow` puts
+a blurred copy in one color under it. `Surface::blur_behind` blurs what is already drawn inside a box.
+
+A blur is a Gaussian within 3 of 255, and beyond a deviation of 4 it is made from a smaller picture, so that its cost does not grow with it.
+`shadow` and `inner_shadow` compute the shadow of one box with no picture between. For unequal corners they take the largest radius for all four.
+
+Inside a group the 5 x 7 letters and the console's letters (sections 8.1 and 8.2) leave their whole cells opaque, and letters with an edge for each of a
+pixel's three parts have one edge for all three.
+
+### 26.4 Glyphs
+
+`draw_glyphs` takes a font, a size, and a list of glyphs, each by its number with its own place, and draws them in one color. A font is whatever implements
+`libfont::path::Outlines`. Level text begins at a quarter of a pixel across, and its baseline is on a whole pixel. Turned text has quarters both ways.
+
+The glyphs of all fonts are kept in pages of 1024 x 1024 pixels, 16 at most, which is 64 MiB. When all are full, the page that was not used for the longest time
+is emptied. A glyph larger than 256 pixels is not kept. It is drawn as a path.
+
+### 26.5 Paths
+
+`fill_path` fills contours of lines and curves, by the nonzero or the even-odd rule, with any fill and any style. A curve is cut into lines that are no farther than 0.04 of
+a pixel from it, and the coverage is the area. A large path is made in tiles of 32 x 32 pixels along its edges, and what is inside is drawn without coverage.

@@ -12,7 +12,11 @@ use core::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use breengel_system::gpu::{self, abi};
 
 use crate::color::Color;
+use breengel_system::slot::{Held, Slot};
+
 use crate::device;
+use crate::matrix::Matrix;
+use crate::paint::{self, Area, Corners};
 
 /// The largest width or height a surface may have (the profile's cap on `CAPS`).
 pub const MAX_DIMENSION: usize = 16_384;
@@ -125,6 +129,9 @@ impl Box64 {
         Box64 { x0: x, y0: y, x1: x.saturating_add(w.max(0)), y1: y.saturating_add(h.max(0)) }
     }
 
+    pub(crate) fn moved(&self, x: i64, y: i64) -> Box64 {
+        Box64 { x0: self.x0 + x, y0: self.y0 + y, x1: self.x1 + x, y1: self.y1 + y }
+    }
     pub(crate) fn is_empty(&self) -> bool {
         self.x0 >= self.x1 || self.y0 >= self.y1
     }
@@ -157,6 +164,35 @@ impl Box64 {
     fn rect(&self) -> Rect {
         Rect { x: self.x0 as i32, y: self.y0 as i32, w: (self.x1 - self.x0).max(0) as i32, h: (self.y1 - self.y0).max(0) as i32 }
     }
+}
+
+/// The surfaces of groups that are over, for the next ones, each with the batch that it was last used in.
+struct Layers { spare: Vec<(Surface, u64)>, tick: u64, losses: u64 }
+impl Layers {
+    const fn new() -> Self { Self { spare: Vec::new(), tick: 0, losses: 0 } }
+}
+static LAYERS: Slot<Layers> = Slot::new(Layers::new());
+fn layers() -> Held<'static, Layers> {
+    LAYERS.hold(device::pid(), |_| Layers::new())
+}
+/// At most so many are kept, and so many pixels of four bytes in all.
+const SPARE: usize = 12;
+const SPARE_PIXELS: usize = 80 << 20;
+/// One that no batch used for so long is let go of.
+const REST: u64 = 120;
+/// A batch is over.
+fn rest() {
+    let mut pool = layers();
+    pool.tick += 1;
+    let tick = pool.tick;
+    let mut dropped = Vec::new();
+    while let Some(at) = pool.spare.iter().position(|s| s.1 + REST < tick) { dropped.push(pool.spare.swap_remove(at)); }
+    drop(pool);
+}
+/// Let go of all of them.
+pub(crate) fn forget_layers() {
+    let spare = core::mem::take(&mut layers().spare);
+    drop(spare);
 }
 
 /// Counts the submissions this process has made from any surface: a reader that cached a
@@ -204,7 +240,13 @@ pub struct Surface {
     height: usize,
     format: Format,
     clip: Box64,
-    clips: Vec<Box64>,
+    /// Each clip before the one that holds, and how many round ones there were.
+    clips: Vec<(Box64, usize)>,
+    rounds: Vec<[u32; bgl::paint::block::SHAPE]>,
+    matrices: Vec<Matrix>,
+    matrix: Matrix,
+    /// A group: coverage leaves its alpha right.
+    group: bool,
     dirty: Option<Box64>,
     owner: u64,
     owns_handle: bool,
@@ -268,7 +310,7 @@ impl Surface {
         let device_format = if format.is_bgr { abi::format::B8G8R8A8 } else { abi::format::R8G8B8A8 };
         let target = gpu::target_create(device_format, width as u32, height as u32).map_err(SurfaceError::Device)?;
         let whole = Box64 { x0: 0, y0: 0, x1: width as i64, y1: height as i64 };
-        Ok(Surface { target, width, height, format, clip: whole, clips: Vec::new(), dirty: None, owner: device::pid(), owns_handle: true, error: None, render: None, ui_scale, batching: false })
+        Ok(Surface { target, width, height, format, clip: whole, clips: Vec::new(), rounds: Vec::new(), matrices: Vec::new(), matrix: Matrix::IDENTITY, group: false, dirty: None, owner: device::pid(), owns_handle: true, error: None, render: None, ui_scale, batching: false })
     }
 
     /// A non-owning view of a target returned by window CREATE/RESIZE. The window
@@ -278,7 +320,7 @@ impl Surface {
         Self::validate_layout(width,height,width.checked_mul(4).ok_or(SurfaceError::SizeOverflow)?,Format::BGRX)?;
         if target==0 { return Err(SurfaceError::Device(-abi::errno::EINVAL)); }
         Ok(Self { target,width,height,format:Format::BGRX,
-            clip:Box64 {x0:0,y0:0,x1:width as i64,y1:height as i64},clips:Vec::new(),dirty:None,
+            clip:Box64 {x0:0,y0:0,x1:width as i64,y1:height as i64},clips:Vec::new(),rounds:Vec::new(),matrices:Vec::new(),matrix:Matrix::IDENTITY,group:false,dirty:None,
             owner:device::pid(),owns_handle:false,error:None,render:None,ui_scale:Self::display_scale()?,batching:false })
 
     }
@@ -323,14 +365,154 @@ impl Surface {
 
     /// Set the clip to the intersection of `rect` and the current clip.
     pub fn push_clip(&mut self, rect: Rect) {
-        self.clips.push(self.clip);
+        self.clips.push((self.clip, self.rounds.len()));
         self.clip = self.clip.intersect(&Box64::of(rect.x, rect.y, rect.w, rect.h));
     }
 
     /// Restore the clip from before the matching `push_clip`; no change without one.
     pub fn pop_clip(&mut self) {
-        if let Some(c) = self.clips.pop() {
-            self.clip = c;
+        if let Some((clip, rounds)) = self.clips.pop() {
+            self.clip = clip;
+            self.rounds.truncate(rounds);
+        }
+    }
+
+    /// Set the clip to what is in the current one and in a box with round corners, whose place is by the matrix that
+    /// holds. Its edges are smooth, and it holds for everything that is drawn. `pop_clip` ends it. At most eight hold
+    /// at a time.
+    pub fn push_round_clip(&mut self, area: Area, corners: Corners) {
+        self.clips.push((self.clip, self.rounds.len()));
+        let (Some(inverse), true) = (self.matrix.inverse(), area.w > 0.0 && area.h > 0.0) else {
+            self.clip = Box64::EMPTY;
+            return;
+        };
+        self.clip = self.clip.intersect(&paint::bounds(&self.matrix, &area));
+        let square = corners == Corners::SQUARE && self.matrix.is_level() && paint::bounds(&self.matrix, &area) == paint::within(&self.matrix, &area);
+        if square {
+            return;
+        }
+        if !gpu::PAINTS {
+            return self.fail(-abi::errno::ENODEV);
+        }
+        if self.rounds.len() == bgl::paint::CLIPS {
+            return self.fail(-abi::errno::EINVAL);
+        }
+        self.rounds.push(paint::shape_words(&inverse, &area, corners));
+    }
+
+    // ---- the matrix, for what `paint` and `glyphs` draw -------------------------------
+
+    /// What `paint` and `glyphs` draw from here on, and the clips that `push_round_clip` sets, go through `matrix` and
+    /// then through the one that held before. The calls of `shapes`, `blit`, and the older ones for text, and
+    /// `push_clip`, go on in pixels.
+    pub fn push_matrix(&mut self, matrix: &Matrix) {
+        self.matrices.push(self.matrix);
+        self.matrix = self.matrix.with(matrix);
+    }
+    /// Restore the matrix from before the matching `push_matrix`; no change without one.
+    pub fn pop_matrix(&mut self) {
+        if let Some(matrix) = self.matrices.pop() {
+            self.matrix = matrix;
+        }
+    }
+    /// The matrix that holds.
+    pub fn matrix(&self) -> Matrix {
+        self.matrix
+    }
+    pub(crate) fn replace_matrix(&mut self, matrix: Matrix) -> Matrix {
+        core::mem::replace(&mut self.matrix, matrix)
+    }
+
+    // ---- groups: `paint` has them ------------------------------------------------------
+
+    /// A surface for a group with at least so many pixels each way.
+    pub(crate) fn layer(&self, width: i64, height: i64) -> Result<Surface, i64> {
+        let (width, height) = (width.max(1) as usize, height.max(1) as usize);
+        // One that is not much larger than it has to be.
+        let fits = |s: &Surface| s.width >= width && s.height >= height && s.width * s.height <= 2 * width * height + 65_536;
+        let found = {
+            let mut pool = layers();
+            if pool.losses != device::losses() { *pool = Layers { losses: device::losses(), ..Layers::new() }; }
+            let at = pool.spare.iter().enumerate().filter(|(_, s)| fits(&s.0)).min_by_key(|(_, s)| s.0.width * s.0.height).map(|(at, _)| at);
+            at.map(|at| pool.spare.swap_remove(at).0)
+        };
+        let mut layer = match found {
+            Some(layer) => layer,
+            None => {
+                let round = |v: usize| v.next_multiple_of(64).min(MAX_DIMENSION);
+                Self::storage(round(width), round(height), Format::BGRA_PREMULTIPLIED).map_err(|e| match e {
+                    SurfaceError::Device(e) => e,
+                    _ => -abi::errno::EINVAL,
+                })?
+            }
+        };
+        layer.group = true;
+        layer.ui_scale = self.ui_scale;
+        // It sends its draws together where this one does.
+        layer.batching = self.batching;
+        Ok(layer)
+    }
+    /// Begin to draw in a layer, inside `held`.
+    pub(crate) fn start(&mut self, matrix: Matrix, held: Box64) {
+        (self.matrix, self.clip) = (matrix, held);
+        self.matrices.clear();
+        self.clips.clear();
+        self.rounds.clear();
+    }
+    /// One draw of `COVERAGE`, or in a group of what leaves the alpha right there.
+    pub(crate) fn cover(&mut self, color: u32, texture: u64, instances: &[bgl::Instance]) {
+        if !self.group {
+            return self.submit(|c| c.draw(abi::pipeline::COVERAGE, color, texture, 0, 0, instances));
+        }
+        let over: Vec<_> = instances.iter().map(|i| {
+            let mut i = *i;
+            i.params[4] = 0;
+            i
+        }).collect();
+        self.submit(|c| c.draw(abi::pipeline::COVERAGE_OVER, color, texture, 0, 0, &over));
+    }
+    /// Make `held` of a layer transparent.
+    pub(crate) fn wipe(&mut self, held: Box64) {
+        let all = held.x0 == 0 && held.y0 == 0 && 2 * held.x1 as usize * held.y1 as usize >= self.width * self.height;
+        let clip = core::mem::replace(&mut self.clip, if all { Box64 { x0: 0, y0: 0, x1: self.width as i64, y1: self.height as i64 } } else { held });
+        self.submit(|c| if all { c.clear(0) } else { c.solid(0, &[held.corners()]) });
+        self.clip = clip;
+    }
+    /// Keep a layer for the next group.
+    pub(crate) fn give_back(&mut self, mut layer: Surface) {
+        if layer.batching {
+            let (fence, error) = device::finish(layer.target);
+            layer.render = fence.or(layer.render);
+            layer.batching = false;
+            self.fail_with(error);
+        }
+        layer.dirty = None;
+        if layer.error.is_some() || !layer.owned_here() { return; }
+        let mut pool = layers();
+        let tick = pool.tick;
+        pool.spare.push((layer, tick));
+        let pixels = |p: &Layers| p.spare.iter().map(|s| s.0.width * s.0.height).sum::<usize>();
+        let mut dropped = Vec::new();
+        while pool.spare.len() > SPARE || pixels(&pool) > SPARE_PIXELS { dropped.push(pool.spare.remove(0)); }
+        // The lock is let go of before a surface is destroyed, which takes the device's.
+        drop(pool);
+    }
+    pub(crate) fn fail_with(&mut self, error: Option<i64>) {
+        self.error = self.error.or(error);
+    }
+
+    /// One `PAINT` in the boxes `rects`, which are clipped and apart.
+    pub(crate) fn paint(&mut self, source: u32, flags: u32, texture: u64, block: &[u32], rects: &[Box64]) {
+        if !gpu::PAINTS {
+            return self.fail(-abi::errno::ENODEV);
+        }
+        let each = abi::paint::steps(source, flags, block) + 1 + abi::paint::CLIP_STEPS * self.rounds.len() as u64;
+        for rect in rects {
+            for band in rect.bands(each) {
+                crate::work::add(1);
+                self.submit(|c| c.paint(source, flags, texture, block, &[band.corners()]));
+            }
+            self.mark(*rect);
         }
     }
 
@@ -375,7 +557,7 @@ impl Surface {
     pub(crate) fn submit(&mut self, draw: impl FnOnce(&mut bgl::Context)) {
         let (target, w, h, clip) = (self.target, self.width as u32, self.height as u32, self.clip);
         if self.batching {
-            if let Err(e) = device::keep(target, w, h, clip.corners(), draw) { self.error.get_or_insert(e); }
+            if let Err(e) = device::keep(target, w, h, clip.corners(), &self.rounds, draw) { self.error.get_or_insert(e); }
             return;
         }
         let whole = clip == Box64 { x0: 0, y0: 0, x1: w as i64, y1: h as i64 };
@@ -384,6 +566,9 @@ impl Surface {
             context.begin(target, w, h);
             if !whole {
                 context.set_clip(clip.corners());
+            }
+            if !self.rounds.is_empty() {
+                context.round_clips(&self.rounds);
             }
             draw(context);
             context.submit().inspect_err(|_| context.discard())
@@ -400,6 +585,10 @@ impl Surface {
     /// nothing of the box, so a box that is too much work for one draw is cut into bands, and the pixels
     /// are the same. `steps` is the work of a pixel (`steps`, or a box filter's own).
     pub(crate) fn draw(&mut self, pipe: u32, color: u32, texture: u64, steps: u64, parts: impl IntoIterator<Item = (Box64, [u32; 16])>) {
+        // Coverage on a group has to leave the alpha that it makes, and not 255.
+        let over = self.group && pipe == abi::pipeline::COVERAGE;
+        let pipe = if over { abi::pipeline::COVERAGE_OVER } else { pipe };
+        let steps = steps + abi::paint::CLIP_STEPS * self.rounds.len() as u64;
         let (mut instances, mut taken) = (Vec::new(), 0);
         let mut send = |instances: &mut Vec<bgl::Instance>| {
             if !instances.is_empty() {
@@ -408,7 +597,8 @@ impl Surface {
                 instances.clear();
             }
         };
-        for (whole, params) in parts {
+        for (whole, mut params) in parts {
+            if over { params[4] = 0; }
             for band in whole.bands(steps) {
                 let cost = ((band.x1 - band.x0) * (band.y1 - band.y0)) as u64 * steps;
                 if taken + cost > abi::limits::WORK / 2 {
@@ -437,6 +627,7 @@ impl Surface {
         let (fence, error) = device::finish(self.target);
         self.render = fence.or(self.render);
         self.error = self.error.or(error);
+        rest();
         result
     }
 

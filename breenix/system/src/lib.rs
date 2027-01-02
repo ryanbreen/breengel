@@ -37,6 +37,20 @@ pub mod process {
 pub mod gpu {
     pub use libbreenix::gpu::*;
 
+    /// The words of a stream: those of Breenix's kernel, and the names of what it does not take yet.
+    pub mod abi {
+        pub use breengel_stream::paint;
+        pub use libbreenix::gpu::abi::*;
+
+        pub mod pipeline {
+            pub use breengel_stream::pipeline::{COVERAGE_OVER, SOLID_OVER};
+            pub use libbreenix::gpu::abi::pipeline::*;
+        }
+    }
+
+    /// Whether the system takes `PAINT`, `CLIP`, and the pipelines that put premultiplied colors over others.
+    pub const PAINTS: bool = false;
+
     /// A device of Breenix's may blend the instances of one draw in any order.
     pub const BLENDS_IN_ORDER: bool = false;
 

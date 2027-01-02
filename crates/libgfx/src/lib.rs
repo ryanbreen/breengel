@@ -17,6 +17,8 @@ pub mod blit;
 mod device;
 pub mod font;
 pub mod diagnostics;
+pub mod matrix;
+pub mod paint;
 pub mod shapes;
 pub mod stage;
 pub mod surface;
@@ -24,4 +26,4 @@ pub mod symbols;
 pub mod work;
 
 pub mod ttf_font;
-pub use ttf_font::smooth;
+pub use ttf_font::{glyphs, smooth};

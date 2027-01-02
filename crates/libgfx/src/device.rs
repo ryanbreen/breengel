@@ -48,6 +48,8 @@ struct Kept {
     height: u32,
     /// Each draw's scissor and commands.
     segments: Vec<Vec<u32>>,
+    /// Whether the last of them left round clips.
+    rounded: bool,
     /// What became of the draws sent, until their surface's batch asks.
     sent: Vec<Sent>,
 }
@@ -59,7 +61,7 @@ const KEPT_DRAWS: usize = 1024;
 
 impl Kept {
     const fn new() -> Kept {
-        Kept { target: 0, width: 0, height: 0, segments: Vec::new(), sent: Vec::new() }
+        Kept { target: 0, width: 0, height: 0, segments: Vec::new(), rounded: false, sent: Vec::new() }
     }
 
     /// Send the kept draws on `context`. Returns whether the core no longer runs it (`lost`).
@@ -192,7 +194,7 @@ fn run<R>(requirements: Option<u32>, order: Order,
 }
 
 /// Keep one draw into `target`, under the scissor `clip`, for the batch open on it.
-pub(crate) fn keep(target: u64, width: u32, height: u32, clip: [i32; 4],
+pub(crate) fn keep(target: u64, width: u32, height: u32, clip: [i32; 4], rounds: &[[u32; bgl::paint::block::SHAPE]],
     draw: impl FnOnce(&mut Context),
 ) -> Result<(), i64> {
     run(None, Order::With(target), |device, kept| {
@@ -201,6 +203,10 @@ pub(crate) fn keep(target: u64, width: u32, height: u32, clip: [i32; 4],
         let start = context.commands().len();
         // The whole target's scissor too, so that each kept draw sets its own clip.
         context.set_clip(clip);
+        if !rounds.is_empty() || (kept.rounded && !kept.segments.is_empty()) {
+            context.round_clips(rounds);
+        }
+        kept.rounded = !rounds.is_empty();
         draw(context);
         (kept.target, kept.width, kept.height) = (target, width, height);
         kept.segments.push(context.commands()[start..].to_vec());

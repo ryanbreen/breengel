@@ -32,8 +32,55 @@ impl Source for Surface {
     }
 }
 
-/// A sampled image uploaded from a declared static table: the only CPU pixels a blit source
-/// is made from (docs/stream.md).
+/// How the bytes of pixels lie that a program gives. All end up premultiplied, blue first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Layout {
+    /// Premultiplied, as all pictures here are.
+    Bgra,
+    Rgba,
+    /// Colors that are not multiplied by their alpha, as in a PNG file.
+    BgraStraight,
+    RgbaStraight,
+    /// Opaque, with a fourth byte that means nothing.
+    Bgrx,
+    Rgbx,
+    Bgr,
+    Rgb,
+}
+impl Layout {
+    pub const fn bytes(self) -> usize {
+        match self { Layout::Bgr | Layout::Rgb => 3, _ => 4 }
+    }
+    /// The layout of an upload that the device takes as it is.
+    fn direct(self) -> Option<u32> {
+        use abi::upload_source as s;
+        match self {
+            Layout::Bgra => Some(s::B8G8R8A8),
+            Layout::Rgba => Some(s::R8G8B8A8),
+            Layout::Bgr => Some(s::B8G8R8),
+            Layout::Rgb => Some(s::R8G8B8),
+            _ => None,
+        }
+    }
+    /// The others, one pixel at a time.
+    fn pixel(self, p: [u8; 4]) -> [u8; 4] {
+        let [b, g, r] = match self {
+            Layout::RgbaStraight | Layout::Rgbx => [p[2], p[1], p[0]],
+            _ => [p[0], p[1], p[2]],
+        };
+        if matches!(self, Layout::Bgrx | Layout::Rgbx) {
+            return [b, g, r, 255];
+        }
+        let by = |v: u8| {
+            let x = u32::from(v) * u32::from(p[3]) + 128;
+            ((x + (x >> 8)) >> 8) as u8
+        };
+        [by(b), by(g), by(r), p[3]]
+    }
+}
+
+/// A picture that the device holds: one that was decoded, a declared static table (docs/stream.md), or pixels that
+/// the program made.
 pub struct Texture {
     handle: u64,
     width: usize,
@@ -68,6 +115,60 @@ impl Texture {
         })
         .map_err(SurfaceError::Device)?;
         Ok(texture)
+    }
+}
+
+impl Texture {
+    /// A picture from pixels: `height` rows, `stride` bytes apart.
+    pub fn from_pixels(width: usize, height: usize, pixels: &[u8], stride: usize, layout: Layout) -> Result<Texture, SurfaceError> {
+        Surface::validate_layout(width, height, width.saturating_mul(4), Format::BGRA_PREMULTIPLIED)?;
+        let handle = gpu::texture_create(abi::format::B8G8R8A8, width as u32, height as u32).map_err(SurfaceError::Device)?;
+        let texture = Texture { handle, width, height, owner: device::pid(), format: Format::BGRA_PREMULTIPLIED };
+        texture.replace(Rect { x: 0, y: 0, w: width as i32, h: height as i32 }, pixels, stride, layout)?;
+        Ok(texture)
+    }
+
+    /// Write `pixels` over the part `rect` of this picture, which lies inside it. What was drawn from it before has
+    /// what it held then.
+    pub fn replace(&self, rect: Rect, pixels: &[u8], stride: usize, layout: Layout) -> Result<(), SurfaceError> {
+        let at = |v: i32| usize::try_from(v).ok();
+        let (Some(x), Some(y), Some(w), Some(h)) = (at(rect.x), at(rect.y), at(rect.w), at(rect.h)) else { return Err(SurfaceError::SizeOverflow) };
+        if x + w > self.width || y + h > self.height {
+            return Err(SurfaceError::SizeOverflow);
+        }
+        if w == 0 || h == 0 {
+            return Ok(());
+        }
+        let row = w * layout.bytes();
+        let needed = stride.checked_mul(h - 1).and_then(|n| n.checked_add(row)).ok_or(SurfaceError::SizeOverflow)?;
+        if stride < row || pixels.len() < needed || stride > u32::MAX as usize {
+            return Err(SurfaceError::SizeOverflow);
+        }
+        // What draws from it and was kept for later sees the old pixels.
+        device::settle();
+        let send = |y: usize, h: usize, bytes: &[u8], stride: usize, source: u32| device::with(|d| {
+            let rect = [x, y, w, h].map(|v| v as u32);
+            match gpu::uninterrupted(|| gpu::upload(d.context.handle(), self.handle, rect, bytes, stride as u32, source, abi::purpose::IMAGE).0) {
+                0 => Ok(()),
+                e => Err(e),
+            }
+        }).map_err(SurfaceError::Device);
+        if let Some(source) = layout.direct() {
+            return send(y, h, pixels, stride, source);
+        }
+        // A piece at a time, so that a large picture is not in memory twice.
+        let rows = ((4 << 20) / (4 * w)).clamp(1, h);
+        let mut piece = alloc::vec::Vec::new();
+        piece.try_reserve_exact(4 * w * rows).map_err(|_| SurfaceError::Device(-abi::errno::ENOMEM))?;
+        for first in (0..h).step_by(rows) {
+            let count = rows.min(h - first);
+            piece.clear();
+            for line in pixels[first * stride..].chunks(stride).take(count) {
+                piece.extend(line[..row].chunks_exact(4).flat_map(|p| layout.pixel([p[0], p[1], p[2], p[3]])));
+            }
+            send(y + first, count, &piece, 4 * w, abi::upload_source::B8G8R8A8)?;
+        }
+        Ok(())
     }
 }
 
@@ -179,7 +280,7 @@ pub fn blit_stretched(dst: &mut Surface, src: &dyn Source, to: Rect, from: Rect)
         (pipeline::NEAREST_SCALED, steps(pipeline::NEAREST_SCALED))
     };
     // A device gives up on a pixel that is the mean of more than about a million (docs/stream.md): that is shrunk twice.
-    if bin > 1 << 20 {
+    if 32 + bin > 1 << 20 {
         let once = |from: i32, to: i32| (to as i64 * 512).min(from as i64) as i32;
         let between = Rect { x: 0, y: 0, w: once(from.w, to.w), h: once(from.h, to.h) };
         match Surface::new(between.w as usize, between.h as usize, Format::BGRX) {
