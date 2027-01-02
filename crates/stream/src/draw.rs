@@ -1,5 +1,5 @@
 //! The command that draws with a pipeline of the catalog and its parameters.
-use crate::{
+use super::{
     pipeline as p,
     stream::{self, SourceInfo},
 };
@@ -91,7 +91,7 @@ pub fn valid(pipe: u32, a: &[u32; 16], tex: Option<SourceInfo>) -> bool {
                 && (pipe != p::BOX_FILTER || (a[6] >= a[2] && a[7] >= a[3]))
         }
         p::COVERAGE => {
-            a[4] <= 1 && tex.is_some_and(|t| (a[4] == 0) == (t.format == crate::format::R8))
+            a[4] <= 1 && tex.is_some_and(|t| (a[4] == 0) == (t.format == super::format::R8))
         }
         p::BITMAP_TEXT => {
             a[4] > 0
@@ -102,7 +102,7 @@ pub fn valid(pipe: u32, a: &[u32; 16], tex: Option<SourceInfo>) -> bool {
                 && a[6] <= i32::MAX as u32
                 && a[7] <= 1
                 && (a[7] != 0 || a[4] <= 8)
-                && tex.is_some_and(|t| t.format == crate::format::R8)
+                && tex.is_some_and(|t| t.format == super::format::R8)
         }
         p::COVERAGE_SPANS => {
             a[2] > 0 && a[2] <= 16384 && a[3] > 0 && a[3] <= 16384 && a[4] % 4 == 0
@@ -287,10 +287,10 @@ pub fn disjoint(rectangles: &[[u32; 4]]) -> Result<bool, alloc::collections::Try
     Ok(true)
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "alloc"))]
 mod tests {
     use super::*;
-    use crate::stream::{self, encode, Resolver, SourceInfo, TargetInfo};
+    use super::super::stream::{self, encode, Resolver, SourceInfo, TargetInfo};
     use alloc::vec::Vec;
     struct Resources;
     impl Resolver for Resources {

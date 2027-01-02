@@ -6,7 +6,7 @@
 //!
 //! [`walk`] reads a whole stream before anything of it is drawn: it finds the resources through the
 //! caller's [`Resolver`], clips rectangles to their targets, adds up draws, instances, buffer bytes, and
-//! work against [`crate::limits`], and returns the first refusal with its command's index. What it finds
+//! work against [`super::limits`], and returns the first refusal with its command's index. What it finds
 //! good it tells to a [`Sink`], which a device's translator is: one pass both checks and translates, and a
 //! refusal drops what the sink has collected. Each limit is looked at before the sink hears of what would
 //! pass it, so that a refused stream costs no more than a good one.
@@ -14,7 +14,7 @@
 //! A stream may come from a stranger. Nobody may change its words or its buffers while it is walked: a caller
 //! that shares them with another process copies them first.
 
-use crate::{limits, pipeline};
+use super::{limits, pipeline};
 
 /// Command codes.
 pub mod cmd {
@@ -449,8 +449,8 @@ fn each<S: Rules>(words: &(impl Words + ?Sized), resolver: &impl Resolver, blend
         }
         plan.price(limits::COMMAND)?;
         match code {
-            crate::draw::COMMAND => {
-                use crate::draw as d;
+            super::draw::COMMAND => {
+                use super::draw as d;
                 if len < d::HEADER { return Err(error::BAD_LENGTH); }
                 let t = target.ok_or(error::NO_TARGET)?;
                 let pipe = words.word(at + 2);
@@ -554,7 +554,7 @@ fn each<S: Rules>(words: &(impl Words + ?Sized), resolver: &impl Resolver, blend
                 }
                 if !d::disjoint(&blend_rects).map_err(|_| error::NO_MEMORY)? { return Err(d::OVERLAP); }
                 if let Some(u) = union {
-                    let slot = usize::from(t.format == crate::format::R8G8B8A8);
+                    let slot = usize::from(t.format == super::format::R8G8B8A8);
                     // Preserve pixel coordinates in the destination view.
                     plan.scratch[slot][0] = plan.scratch[slot][0].max(u[2]);
                     plan.scratch[slot][1] = plan.scratch[slot][1].max(u[3]);
@@ -692,7 +692,7 @@ fn each<S: Rules>(words: &(impl Words + ?Sized), resolver: &impl Resolver, blend
                 if let Some(c) = copy_clip(r, [d.width, d.height]) {
                     let staged = source == destination && copy_overlaps(c);
                     if staged {
-                        let slot = &mut plan.scratch[usize::from(d.format == crate::format::R8G8B8A8)];
+                        let slot = &mut plan.scratch[usize::from(d.format == super::format::R8G8B8A8)];
                         slot[0] = slot[0].max(c[2]);
                         slot[1] = slot[1].max(c[3]);
                     }
@@ -801,7 +801,7 @@ pub fn clipped(
     clip(r, width, height)
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "alloc"))]
 mod tests {
     extern crate std;
     use super::*;
@@ -818,11 +818,11 @@ mod tests {
 
     impl Resolver for One {
         fn target(&self, handle: u64) -> Option<TargetInfo> {
-            (handle == self.target).then_some(TargetInfo { width: self.width, height: self.height, invalid: self.invalid, format: crate::format::B8G8R8A8 })
+            (handle == self.target).then_some(TargetInfo { width: self.width, height: self.height, invalid: self.invalid, format: super::super::format::B8G8R8A8 })
         }
         fn source(&self, handle: u64) -> Option<SourceInfo> {
             if handle == self.target {
-                return Some(SourceInfo { width: self.width, height: self.height, format: crate::format::B8G8R8A8, invalid: self.invalid });
+                return Some(SourceInfo { width: self.width, height: self.height, format: super::super::format::B8G8R8A8, invalid: self.invalid });
             }
             self.textures.iter().find(|t| t.0 == handle).map(|t| t.1)
         }
@@ -944,10 +944,10 @@ mod tests {
         let tex = |w, h, format, invalid| SourceInfo { width: w, height: h, format, invalid };
         One {
             textures: std::vec![
-                (0x51, tex(10, 6, crate::format::B8G8R8A8, false)),
-                (0x52, tex(4, 4, crate::format::R8G8B8A8, false)),
-                (0x53, tex(4, 4, crate::format::B8G8R8A8, true)),
-                (0x54, tex(64, 2, crate::format::R8, false)),
+                (0x51, tex(10, 6, super::super::format::B8G8R8A8, false)),
+                (0x52, tex(4, 4, super::super::format::R8G8B8A8, false)),
+                (0x53, tex(4, 4, super::super::format::B8G8R8A8, true)),
+                (0x54, tex(64, 2, super::super::format::R8, false)),
             ],
             ..one()
         }
@@ -1044,7 +1044,7 @@ mod tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "alloc"))]
 mod profile_tests {
     extern crate std;
     use self::std::vec::Vec;
@@ -1137,8 +1137,8 @@ mod profile_tests {
         encode::begin(&mut s, 1);
         encode::clear(&mut s, 5);
         encode::draw_sampled(&mut s, pipeline::COPY, 2, &[[-4, 0, 4, 2, 10, 1]]);
-        let over = crate::draw::Instance { rect: [0, 0, 2, 2], params: [0; 16] };
-        crate::draw::encode(&mut s, pipeline::OVER, 0, 2, 0, 0, &[over, over]);
+        let over = super::super::draw::Instance { rect: [0, 0, 2, 2], params: [0; 16] };
+        super::super::draw::encode(&mut s, pipeline::OVER, 0, 2, 0, 0, &[over, over]);
         let mut heard = Heard::default();
         walk(&s[..], &Resources, Blending::InOrder, &mut heard).unwrap();
         assert_eq!(heard.0, [
@@ -1147,6 +1147,6 @@ mod profile_tests {
             (pipeline::OVER, 0, [0, 0, 2, 2], [0; 2]),
             (pipeline::OVER, 0, [0, 0, 2, 2], [0; 2]),
         ]);
-        assert_eq!(validate(&s[..], &Resources), Err(Refusal { index: 3, error: crate::draw::OVERLAP }));
+        assert_eq!(validate(&s[..], &Resources), Err(Refusal { index: 3, error: super::super::draw::OVERLAP }));
     }
 }

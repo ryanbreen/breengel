@@ -140,10 +140,10 @@ pub mod upload_source {
     }
     pub const fn fits(source: u32, kind: u32, format: u32) -> bool {
         match kind {
-            crate::kind::BUFFER => source == R8,
-            crate::kind::TEXTURE => match format {
-                crate::format::R8 => source == R8,
-                crate::format::B8G8R8A8 | crate::format::R8G8B8A8 => matches!(source, B8G8R8A8 | R8G8B8A8 | B8G8R8 | R8G8B8),
+            super::kind::BUFFER => source == R8,
+            super::kind::TEXTURE => match format {
+                super::format::R8 => source == R8,
+                super::format::B8G8R8A8 | super::format::R8G8B8A8 => matches!(source, B8G8R8A8 | R8G8B8A8 | B8G8R8 | R8G8B8),
                 _ => false,
             },
             _ => false,
