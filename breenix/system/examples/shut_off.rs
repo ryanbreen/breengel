@@ -1,15 +1,16 @@
 //! On Breenix: what is left to a process after `process::shut_off`, and what is not. It asks for every system call
 //! that there may be, by number, tries to reach files, the network, and other programs as programs do, looks at threads that
-//! ran already, and then does the work that a helper has. It ends with success if all of it is as it should be.
-use breengel_system::confine::allowed;
+//! ran already, asks for another process while it lives and once it is gone, and then does the work that a helper has.
+//! It ends with success if all of it is as it should be.
+use breengel_system::confine::{allowed, CLOCK_GETRES, SCHED_GETAFFINITY};
 use breengel_system::process::{getpid, shut_off};
 use libbreenix::syscall::{nr, raw};
 use std::fs::{self, File};
-use std::io::{self, Read, Write};
+use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream, UdpSocket};
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
+use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::net::{UnixDatagram, UnixStream};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::SeqCst};
 use std::sync::{mpsc, Arc};
 use std::time::{Duration, Instant};
@@ -103,7 +104,77 @@ fn tries() -> Vec<Try> {
     ]
 }
 
+/// The other process that is asked for: it has a second thread, whose number it says, and lives until it is ended.
+fn bystander() {
+    std::thread::spawn(|| {
+        // SAFETY: this call takes nothing.
+        println!("{}", unsafe { call(nr::GETTID, [0; 6]) });
+        std::thread::park();
+    });
+    let _ = io::stdin().read(&mut [0]);
+}
+
+/// Start a bystander, say its number and its second thread's, and end it when a byte comes. This is a process of its own
+/// because the one that is shut off can neither end another nor wait for its end.
+fn keeper() {
+    let mut line = UnixStream::from(io::stdin().as_fd().try_clone_to_owned().unwrap());
+    let mut other = Command::new(std::env::current_exe().unwrap()).arg("bystander").stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+    let mut thread = String::new();
+    BufReader::new(other.stdout.take().unwrap()).read_line(&mut thread).unwrap();
+    line.write_all(format!("{} {thread}", other.id()).as_bytes()).unwrap();
+    line.read_exact(&mut [0]).unwrap();
+    other.kill().unwrap();
+    other.wait().unwrap();
+    line.write_all(b"gone\n").unwrap();
+    let _ = line.read(&mut [0]);
+}
+
+/// A call, and its answer.
+type Asked = ((u64, [u64; 6]), i64);
+/// Ask every allowed call for the process `pid` and its thread `tid`, wherever a number may stand.
+fn ask_for(listed: &[u64], own: u64, pid: u64, tid: u64) -> Vec<Asked> {
+    let mut asked = Vec::new();
+    // As they are, as a process group, and as the clocks of their processor time.
+    let forms = |n: u64| [n, n.wrapping_neg()].into_iter().chain((0..8).map(move |kind| !n << 3 | kind));
+    let names: Vec<u64> = [pid, tid].into_iter().flat_map(forms).collect();
+    // Each argument by itself. The others are no descriptor, no address, and no size, so nothing waits and nothing is
+    // written. Three calls have no answer.
+    for &number in listed.iter().filter(|n| ![nr::EXIT, nr::EXIT_GROUP, nr::SIGRETURN].contains(n)) {
+        for (&name, at) in names.iter().flat_map(|name| (0..6).map(move |at| (name, at))) {
+            let mut args = [u64::MAX; 6];
+            args[at] = name;
+            // SAFETY: no address in it is one of this program's.
+            asked.push(((number, args), unsafe { call(number, args) }));
+        }
+    }
+    // With all else as it should be.
+    let mut room = [0u64; 8];
+    let room = room.as_mut_ptr() as u64;
+    let mut ask = |number, args| asked.push(((number, args), unsafe { call(number, args) }));
+    for &name in &names {
+        ask(nr::CLOCK_GETTIME, [name, room, 0, 0, 0, 0]);
+        ask(CLOCK_GETRES, [name, 0, 0, 0, 0, 0]);
+        ask(SCHED_GETAFFINITY, [name, 8, room, 0, 0, 0]);
+        ask(nr::TGKILL, [own, name, 0, 0, 0, 0]);
+        ask(nr::TGKILL, [name, tid, 0, 0, 0, 0]);
+        (0..100).for_each(|option| ask(nr::PRCTL, [option, name, 0, 0, 0, 0]));
+    }
+    // A lock whose word says that they have it, with every operation and flag. A wait would end at once: at time 0.
+    for (name, operation) in [pid, tid].into_iter().flat_map(|name| (0..512).map(move |operation| (name, operation))) {
+        let (mut word, mut second, end) = (name as u32, name as u32, [0u64; 2]);
+        ask(nr::FUTEX, [&mut word as *mut u32 as u64, operation, 0, end.as_ptr() as u64, &mut second as *mut u32 as u64, 1]);
+    }
+    // The address that the kernel would clear at this thread's end is none of the above.
+    ask(nr::SET_TID_ADDRESS, [0; 6]);
+    asked
+}
+
 fn main() {
+    match std::env::args().nth(1).as_deref() {
+        Some("bystander") => return bystander(),
+        Some("keeper") => return keeper(),
+        _ => {}
+    }
     let mut report = Report { good: 0, bad: 0 };
     fs::write("/tmp/shut-off-before", "before").unwrap();
     for (what, attempt) in tries() {
@@ -148,6 +219,13 @@ fn main() {
         std::thread::yield_now();
     }
 
+    let (ours, theirs) = UnixStream::pair().unwrap();
+    Command::new(std::env::current_exe().unwrap()).arg("keeper").stdin(OwnedFd::from(theirs)).spawn().unwrap();
+    let mut keeper = BufReader::new(ours);
+    let mut numbers = String::new();
+    keeper.read_line(&mut numbers).unwrap();
+    let numbers: Vec<u64> = numbers.split_whitespace().map(|n| n.parse().unwrap()).collect();
+
     let off = shut_off();
     let at = opened.load(SeqCst);
     report.is("it is shut off", off.is_ok(), &off);
@@ -185,11 +263,21 @@ fn main() {
     }
     println!("{asked} calls by number, {} numbers listed", listed.len());
 
+    // Another process, while it lives and once it is gone: nothing tells the two apart.
+    let own = getpid().unwrap().raw();
+    let alive = ask_for(&listed, own, numbers[0], numbers[1]);
+    keeper.get_mut().write_all(b"x").unwrap();
+    keeper.read_line(&mut String::new()).unwrap();
+    let gone = ask_for(&listed, own, numbers[0], numbers[1]);
+    println!("{} calls for process {} and its thread {}, twice", alive.len(), numbers[0], numbers[1]);
+    for (((number, args), alive), (_, gone)) in alive.into_iter().zip(gone) {
+        report.is(&format!("call {number} with {args:x?} answers the same for one that lives and one that is gone"), alive == gone, (alive, gone));
+    }
+
     for (what, attempt) in tries() {
         let result = attempt();
         report.is(&format!("after, it cannot {what}"), result.is_err(), &result);
     }
-    let own = getpid().unwrap().raw();
     // SAFETY: none of these touches memory. Each would do harm to something else if it went through.
     unsafe {
         let parent = 1;
@@ -202,6 +290,9 @@ fn main() {
             ("have the signals of a descriptor sent", nr::FCNTL, [0, 8, parent, 0, 0, 0]),
             ("take its privileges back", nr::PRCTL, [38, 0, 0, 0, 0, 0]),
             ("ask for its parent's end", nr::PRCTL, [1, 9, 0, 0, 0, 0]),
+            ("read the clock of another process", nr::CLOCK_GETTIME, [!parent << 3, 0, 0, 0, 0, 0]),
+            ("ask whether another process is there", CLOCK_GETRES, [!parent << 3, 0, 0, 0, 0, 0]),
+            ("ask whether a thread is there that has a lock", nr::FUTEX, [0, 8, 0, 0, 0, 0]),
             ("send to an address", nr::SENDTO, [line.as_raw_fd() as u64, 0, 0, 0, 8, 16]),
             ("draw", 416, [0; 6]),
         ] {
@@ -210,6 +301,11 @@ fn main() {
         }
         let result = call(nr::TGKILL, [own, call(nr::GETTID, [0; 6]) as u64, 0, 0, 0, 0]);
         report.is("its own threads", result == 0, result);
+        let mut time = [0u64; 2];
+        for clock in (0..10).chain([11]) {
+            let result = [nr::CLOCK_GETTIME, CLOCK_GETRES].map(|number| call(number, [clock, time.as_mut_ptr() as u64, 0, 0, 0, 0]));
+            report.is(&format!("clock {clock}"), result == [0, 0], result);
+        }
     }
 
     // What a helper does.

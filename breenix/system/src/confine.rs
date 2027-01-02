@@ -30,6 +30,15 @@ const PROT_EXEC: u32 = 4;
 const THREAD: u32 = 0x100 | 0x800 | 0x1_0000; // CLONE_VM, CLONE_SIGHAND, CLONE_THREAD
 const OF_THREADS: u32 = THREAD | 0x200 | 0x400 | 0x4_0000 | 0x8_0000 | 0x10_0000 | 0x20_0000 | 0x100_0000;
 
+/// The clocks that are everybody's or the caller's own: CLOCK_REALTIME (0) to CLOCK_BOOTTIME_ALARM (9), and CLOCK_TAI.
+/// Every other number is made from that of a process or a thread, whose processor time it would give. The kernel reads
+/// 32 bits of it.
+const CLOCKS: &[u32] = &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 11];
+/// What the thread library, the allocator, and the clock of windows ask of futex(2), by the 32 bits that the kernel reads:
+/// FUTEX_WAIT, FUTEX_WAKE, and FUTEX_WAIT_BITSET, each also with FUTEX_PRIVATE_FLAG (128), and the last with
+/// FUTEX_CLOCK_REALTIME (256) too. Not among them: the operations with priority inheritance, which say whether the thread
+/// lives whose number is in the lock. So a PTHREAD_PRIO_INHERIT mutex that is contended does not work here.
+const LOCKS: &[u32] = &[128, 129, 137, 0, 1, 9, 265, 393];
 /// F_DUPFD, F_GETFD, F_SETFD, F_GETFL, F_SETFL, and F_DUPFD_CLOEXEC. Not among them: locks, leases, and who gets the
 /// signals of a descriptor.
 const DESCRIPTOR: &[u32] = &[0, 1, 2, 3, 4, 1030];
@@ -39,10 +48,10 @@ const OF_A_LINE: &[u32] = &[0x5421, 0x541B];
 const OF_A_THREAD: &[u32] = &[15, 16, 21, 39];
 
 // Numbers that libbreenix has no name for (the crate libc's).
-const CLOCK_GETRES: u64 = of(229, 114);
-const CLOCK_NANOSLEEP: u64 = of(230, 115);
+pub const CLOCK_GETRES: u64 = of(229, 114);
+pub const CLOCK_NANOSLEEP: u64 = of(230, 115);
 const GETTIMEOFDAY: u64 = of(96, 169);
-const SCHED_GETAFFINITY: u64 = of(204, 123);
+pub const SCHED_GETAFFINITY: u64 = of(204, 123);
 const RESTART_SYSCALL: u64 = of(219, 128);
 const PREADV: u64 = of(295, 69);
 const PWRITEV: u64 = of(296, 70);
@@ -52,10 +61,15 @@ const fn of(x86_64: u64, aarch64: u64) -> u64 {
 }
 
 /// Every call that a process may still make, and with which arguments. Those that are made most come first.
+///
+/// None of them tells of another process or thread. Those that take the number of one are held to the process itself
+/// (`tgkill`, `sched_getaffinity`, the clocks, and `futex`), or are not here: `kill`, `tkill`, `pidfd_open`,
+/// `prlimit64`, `getpriority`, `get_robust_list`, `membarrier`, the rest of `sched_*`, and the like.
 const ALLOWED: &[(u64, &[If])] = &[
     // What it has open: reading, writing, and waiting. `sendto` with an address, and `sendmsg`, which may have one
-    // and may hand a descriptor on, are not here. A descriptor may come in, such as shared memory.
-    (nr::FUTEX, &[]),
+    // and may hand a descriptor on, are not here. A descriptor may come in, such as shared memory,
+    // so whoever holds the other end sends only what this process may have.
+    (nr::FUTEX, &[Is(1, LOCKS)]),
     (nr::READ, &[]),
     (nr::WRITE, &[]),
     (nr::PPOLL, &[]),
@@ -87,11 +101,11 @@ const ALLOWED: &[(u64, &[If])] = &[
     (nr::MADVISE, &[]),
     (nr::BRK, &[]),
     // Time, and random numbers.
-    (nr::CLOCK_GETTIME, &[]),
-    (CLOCK_GETRES, &[]),
+    (nr::CLOCK_GETTIME, &[Is(0, CLOCKS)]),
+    (CLOCK_GETRES, &[Is(0, CLOCKS)]),
     (GETTIMEOFDAY, &[]),
     (nr::NANOSLEEP, &[]),
-    (CLOCK_NANOSLEEP, &[]),
+    (CLOCK_NANOSLEEP, &[Is(0, CLOCKS)]),
     (nr::GETRANDOM, &[]),
     // Its own threads.
     (nr::CLONE, &[With(0, THREAD), Without(0, !OF_THREADS)]),
@@ -219,7 +233,10 @@ struct Program {
 
 /// From here on this process, with all the threads that it has and will have, can compute, take memory, and use the
 /// descriptors that it holds: read, write, and wait for them. It opens no file, no socket, and no device, starts no
-/// program, and reaches no other process. Nothing undoes it.
+/// program, reaches no other process, and cannot ask whether one is there. Nothing undoes it.
+///
+/// A descriptor that somebody sends over a socket that it holds is its own from then on, as shared memory is meant to
+/// be. So whoever holds the other end must send only what this process may have.
 ///
 /// A call that another thread is in when this is made goes on to its end.
 ///

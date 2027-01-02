@@ -1203,8 +1203,11 @@ in which the system makes its container, and a later one about 15 ms.
 On Breenix `shut_off()` gives the process `PR_SET_NO_NEW_PRIVS` and a seccomp filter, and the threads that run already get both with the one
 that calls. The filter is a list of what is allowed, in `breenix/system/src/confine.rs`, and every other call ends with `EPERM`: reading, writing, and
 polling what is open, with descriptors that come over a line among it, memory and shared memory that is mapped from such a descriptor and never to be executed, threads, locks, clocks, and
-the end of the process. It sends signals only to itself. Nothing has to be signed, so a helper beside the program is shut off too.
-`breenix/system/examples/shut_off.rs` tries each call by its number, and the allowed ones with what they may not have.
+the end of the process. It sends signals only to itself, and no call tells it whether another process or thread is there: of the clocks
+it has those that are everybody's or its own, and of the locks those without priority inheritance. What comes over the line is the process's to use, a descriptor
+too, so whoever holds the other end must send only what the process may have. Nothing has to be signed, so a helper beside the program is shut off too.
+`breenix/system/examples/shut_off.rs` tries each call by its number, the allowed ones with what they may not have, and all of them with the
+number of another process, while it lives and once it is gone.
 
 ## 29. What the system shows for a window, and hands to it
 

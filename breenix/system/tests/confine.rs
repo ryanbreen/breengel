@@ -1,6 +1,7 @@
 //! The filter of `process::shut_off`, run here as the kernel runs it: for the number of every system call that there
 //! may be, and for the arguments that decide.
 use breengel_system::confine::{allowed, filter, Step, AND, ANSWER, ARCH, END, EQUAL, LOAD, NO, YES};
+use breengel_system::confine::{CLOCK_GETRES, CLOCK_NANOSLEEP, SCHED_GETAFFINITY};
 use libbreenix::syscall::nr;
 
 const PID: u32 = 4711;
@@ -92,4 +93,17 @@ fn an_argument_decides_where_a_call_does_several_things() {
     some(nr::FCNTL, 1, &[0, 1, 2, 3, 4, 1030]);
     some(nr::IOCTL, 1, &[0x5421, 0x541b]);
     some(nr::PRCTL, 0, &[15, 16, 21, 39]);
+    some(SCHED_GETAFFINITY, 0, &[0]);
+    // futex: to wait and to wake. Not those that look for the thread whose number is in the word: 6, 7, 8, and 13.
+    some(nr::FUTEX, 1, &[0, 1, 9, 128, 129, 137, 265, 393]);
+    // The clocks that are everybody's or the caller's own. The number of any other is made from that of a process or a
+    // thread, and is negative in the 32 bits that the kernel reads, whatever the other 32 are.
+    for call in [nr::CLOCK_GETTIME, CLOCK_GETRES, CLOCK_NANOSLEEP] {
+        some(call, 0, &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 11]);
+        for clock in [0, 1, PID, PID + 1, 0x3f_ffff].into_iter().flat_map(|of| (0..8).map(move |kind| !of << 3 | kind)) {
+            for argument in [u64::from(clock), clock as i32 as u64, 1 << 32 | u64::from(clock)] {
+                assert_eq!(ask(call, with(0, argument)), EPERM, "{call} with {argument:#x}");
+            }
+        }
+    }
 }
